@@ -14,6 +14,42 @@ import {
 import { getAssetsDir } from '../appIcon';
 import type { SsoDeviceAuthorizationStarted } from '../aws/awsMainProcess';
 import { formatAwsSdkError } from '../aws/awsErrors';
+import { createSenderGuard } from '../security/ipcSender';
+import { isAppRendererUrl } from '../security/rendererLocation';
+import { isAllowedExternalUrl } from '../security/externalUrls';
+import { checkLogoPath, PickedImageRegistry } from '../security/logoPolicy';
+
+const guard = createSenderGuard(isAppRendererUrl, (channel, url) => {
+  log.warn(`[ipc] blocked "${channel}" from untrusted sender ${url ?? '(no frame)'}`);
+});
+
+/** All handlers go through the sender guard; never call `ipcMain.handle` directly. */
+function handle<A extends unknown[], R>(
+  channel: string,
+  fn: (event: Electron.IpcMainInvokeEvent, ...args: A) => R,
+): void {
+  ipcMain.handle(channel, guard(channel, fn) as (event: Electron.IpcMainInvokeEvent, ...args: unknown[]) => R);
+}
+
+const pickedImages = new PickedImageRegistry();
+
+/**
+ * Logo input from the renderer: `undefined` = leave unchanged, `''` = clear,
+ * otherwise must pass the logo policy (picked via dialog or already in the logo store).
+ */
+async function resolveLogoInput(logoPath: unknown): Promise<string | undefined> {
+  if (logoPath === undefined || logoPath === null) {
+    return undefined;
+  }
+  if (logoPath === '') {
+    return '';
+  }
+  const check = await checkLogoPath(logoPath, { logosDir: getLogosDir(), picked: pickedImages });
+  if (!check.ok) {
+    throw new Error(check.reason);
+  }
+  return check.path;
+}
 
 let mainWindowRef: BrowserWindow | null = null;
 let trayUpdateCallback: (() => void) | null = null;
@@ -55,7 +91,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
   }
   handlersRegistered = true;
 
-  ipcMain.handle('dialog:selectImage', async () => {
+  handle('dialog:selectImage', async () => {
     const parentWindow = mainWindow ?? BrowserWindow.getFocusedWindow();
     if (!parentWindow) {
       return { canceled: true };
@@ -64,13 +100,24 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
       properties: ['openFile'],
       filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] }],
     });
-    if (result.canceled || result.filePaths.length === 0) {
+    const picked = result.filePaths[0];
+    if (result.canceled || picked === undefined) {
       return { canceled: true };
     }
-    return { canceled: false, filePath: result.filePaths[0] };
+    pickedImages.remember(picked);
+    return { canceled: false, filePath: picked };
   });
 
-  ipcMain.handle('app:getDataPaths', async () => {
+  handle('app:openExternal', async (_event, url: unknown) => {
+    if (typeof url !== 'string' || !isAllowedExternalUrl(url)) {
+      log.warn('[app:openExternal] refused URL', url);
+      return { success: false as const };
+    }
+    await shell.openExternal(url);
+    return { success: true as const };
+  });
+
+  handle('app:getDataPaths', async () => {
     const awsPaths = awsFiles.getAwsPaths();
     return {
       appDataDir: getUserDataRoot(),
@@ -80,18 +127,18 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
     };
   });
 
-  ipcMain.handle('app:openDataFolder', async () => {
+  handle('app:openDataFolder', async () => {
     await shell.openPath(getUserDataRoot());
   });
 
-  ipcMain.handle('app:openLogFolder', async () => {
+  handle('app:openLogFolder', async () => {
     const logPath = path.join(app.getPath('userData'), 'logs');
     await shell.openPath(logPath);
   });
 
-  ipcMain.handle('app:getAppVersion', async () => ({ version: app.getVersion() }));
+  handle('app:getAppVersion', async () => ({ version: app.getVersion() }));
 
-  ipcMain.handle('app:getAppIconDataUrl', async () => {
+  handle('app:getAppIconDataUrl', async () => {
     const dir = getAssetsDir();
     const names: { file: string; mime: string }[] = [
       { file: 'icon.png', mime: 'image/png' },
@@ -111,48 +158,39 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
     return null;
   });
 
-  ipcMain.handle('app:getLogoDataUrl', async (_event, logoPath: string) => {
-    if (!logoPath) {return null;}
+  handle('app:getLogoDataUrl', async (_event, logoPath: unknown) => {
     try {
-      await fs.access(logoPath);
-      const buf = await fs.readFile(logoPath);
-      const ext = path.extname(logoPath).toLowerCase();
-      const mime =
-        ext === '.png'
-          ? 'image/png'
-          : ext === '.jpg' || ext === '.jpeg'
-            ? 'image/jpeg'
-            : ext === '.gif'
-              ? 'image/gif'
-              : ext === '.webp'
-                ? 'image/webp'
-                : 'image/png';
-      return `data:${mime};base64,${buf.toString('base64')}`;
+      const check = await checkLogoPath(logoPath, { logosDir: getLogosDir(), picked: pickedImages });
+      if (!check.ok) {
+        return null;
+      }
+      const buf = await fs.readFile(check.path);
+      return `data:${check.mime};base64,${buf.toString('base64')}`;
     } catch {
       return null;
     }
   });
 
-  ipcMain.handle('app:getEncryptionStatus', async () => {
+  handle('app:getEncryptionStatus', async () => {
     return {
       available: isEncryptionAvailable(),
       debug: encryptionDebugInfo(),
     };
   });
 
-  ipcMain.handle('app:getLaunchAtLogin', async () => {
+  handle('app:getLaunchAtLogin', async () => {
     return {
       openAtLogin: getOpenAtLoginForUi(),
       osControlsApply: canApplyOpenAtLoginToOs(),
     };
   });
 
-  ipcMain.handle('app:setLaunchAtLogin', async (_event, enabled: boolean) => {
+  handle('app:setLaunchAtLogin', async (_event, enabled: boolean) => {
     setOpenAtLogin(!!enabled);
     return { success: true as const };
   });
 
-  ipcMain.handle('accounts:list', async () => {
+  handle('accounts:list', async () => {
     try {
       const svc = getAccountService();
       const data = svc.listSummaries();
@@ -162,7 +200,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
     }
   });
 
-  ipcMain.handle('accounts:getActive', async () => {
+  handle('accounts:getActive', async () => {
     try {
       const id = getAccountService().getActiveAccountId();
       return { success: true, data: id };
@@ -171,7 +209,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
     }
   });
 
-  ipcMain.handle('accounts:getForEdit', async (_event, accountId: string) => {
+  handle('accounts:getForEdit', async (_event, accountId: string) => {
     try {
       const svc = getAccountService();
       const { summary, accessKeyId } = svc.getPublicEditFields(accountId);
@@ -181,7 +219,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
     }
   });
 
-  ipcMain.handle('profiles:listFromAws', async () => {
+  handle('profiles:listFromAws', async () => {
     try {
       const profiles = await awsFiles.listProfiles();
       return { success: true, data: profiles };
@@ -190,7 +228,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
     }
   });
 
-  ipcMain.handle(
+  handle(
     'accounts:createIam',
     async (
       _event,
@@ -209,6 +247,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
         validateProfileName(accountData.profileName);
         validateAccessKey(accountData.accessKeyId);
         validateSecretKey(accountData.secretAccessKey);
+        const logoPath = await resolveLogoInput(accountData.logoPath);
         const id = await getAccountService().createIamAccount({
           profileName: accountData.profileName,
           accessKeyId: accountData.accessKeyId,
@@ -218,7 +257,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
           ...(accountData.displayName !== undefined
             ? { displayName: accountData.displayName }
             : {}),
-          ...(accountData.logoPath !== undefined ? { logoPath: accountData.logoPath } : {}),
+          ...(logoPath !== undefined ? { logoPath } : {}),
         });
         trayUpdateCallback?.();
         notifyRendererStateChanged();
@@ -229,7 +268,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
     },
   );
 
-  ipcMain.handle(
+  handle(
     'accounts:createSso',
     async (
       _event,
@@ -252,6 +291,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
         if (!accountData.ssoStartUrl || !accountData.ssoAccountId || !accountData.ssoRoleName) {
           throw new Error('SSO Start URL, Account ID, and Role Name are required');
         }
+        const logoPath = await resolveLogoInput(accountData.logoPath);
         const id = await getAccountService().createSsoAccount({
           profileName: accountData.profileName,
           ssoStartUrl: accountData.ssoStartUrl,
@@ -266,7 +306,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
           ...(accountData.ssoSessionName !== undefined
             ? { ssoSessionName: accountData.ssoSessionName }
             : {}),
-          ...(accountData.logoPath !== undefined ? { logoPath: accountData.logoPath } : {}),
+          ...(logoPath !== undefined ? { logoPath } : {}),
         });
         trayUpdateCallback?.();
         notifyRendererStateChanged();
@@ -277,7 +317,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
     },
   );
 
-  ipcMain.handle(
+  handle(
     'accounts:updateIam',
     async (
       _event,
@@ -299,6 +339,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
         if (payload.secretAccessKey && payload.secretAccessKey.trim() !== '') {
           validateSecretKey(payload.secretAccessKey);
         }
+        const logoPath = await resolveLogoInput(payload.logoPath);
         await getAccountService().updateIamAccount(payload.id, {
           region: payload.region || 'us-east-1',
           output: payload.output || 'json',
@@ -307,7 +348,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
           ...(payload.secretAccessKey !== undefined
             ? { secretAccessKey: payload.secretAccessKey }
             : {}),
-          ...(payload.logoPath !== undefined ? { logoPath: payload.logoPath } : {}),
+          ...(logoPath !== undefined ? { logoPath } : {}),
         });
         trayUpdateCallback?.();
         notifyRendererStateChanged();
@@ -318,7 +359,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
     },
   );
 
-  ipcMain.handle(
+  handle(
     'accounts:updateSso',
     async (
       _event,
@@ -340,6 +381,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
         if (!payload.ssoStartUrl || !payload.ssoAccountId || !payload.ssoRoleName) {
           throw new Error('SSO Start URL, Account ID, and Role Name are required');
         }
+        const logoPath = await resolveLogoInput(payload.logoPath);
         await getAccountService().updateSsoAccount(payload.id, {
           ssoStartUrl: payload.ssoStartUrl,
           ssoAccountId: payload.ssoAccountId,
@@ -351,7 +393,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
           ...(payload.ssoSessionName !== undefined
             ? { ssoSessionName: payload.ssoSessionName }
             : {}),
-          ...(payload.logoPath !== undefined ? { logoPath: payload.logoPath } : {}),
+          ...(logoPath !== undefined ? { logoPath } : {}),
         });
         trayUpdateCallback?.();
         notifyRendererStateChanged();
@@ -362,7 +404,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
     },
   );
 
-  ipcMain.handle('accounts:delete', async (_event, accountId: string) => {
+  handle('accounts:delete', async (_event, accountId: string) => {
     try {
       await getAccountService().deleteAccount(accountId);
       trayUpdateCallback?.();
@@ -373,7 +415,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
     }
   });
 
-  ipcMain.handle('accounts:switch', async (_event, accountId: string) => {
+  handle('accounts:switch', async (_event, accountId: string) => {
     try {
       getAccountService().assertEncryption();
       const result = await getAccountService().switchAccount(accountId);
@@ -396,7 +438,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
     }
   });
 
-  ipcMain.handle('accounts:verify', async (_event, accountId: string) => {
+  handle('accounts:verify', async (_event, accountId: string) => {
     try {
       getAccountService().assertEncryption();
       const identity = await getAccountService().verifyAccountIdentity(accountId);
@@ -406,7 +448,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
     }
   });
 
-  ipcMain.handle('accounts:ssoLogin', async (event, accountId: string) => {
+  handle('accounts:ssoLogin', async (event, accountId: string) => {
     try {
       getAccountService().assertEncryption();
       const { accessExpiryUnchanged } = await getAccountService().ssoLogin(accountId, {

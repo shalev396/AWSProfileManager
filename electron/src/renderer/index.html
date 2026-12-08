@@ -3,6 +3,12 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!--
+    Production CSP. Inline styles are allowed because the UI uses React inline styles and the
+    small <style> block below; scripts are bundle-only. electron.vite.config.ts relaxes this in
+    `npm run dev` only (Vite HMR needs an inline preamble script and a ws: connection).
+  -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <title>AWS Profile Manager</title>
   <style>
     * {

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog } from 'electron';
+import { app, BrowserWindow, dialog, session, shell } from 'electron';
 import * as path from 'path';
 import electronUpdater, { type AppUpdater } from 'electron-updater';
 import log from 'electron-log';
@@ -17,6 +17,8 @@ import type { AccountSummary } from './accounts/types';
 import type { TrayAccount } from './trayManager';
 import { offerOpenAtLoginOnFirstRun } from './launchAtLoginPrompt';
 import { setApplicationMenu } from './applicationMenu';
+import { isAppRendererUrl } from './security/rendererLocation';
+import { isAllowedExternalUrl } from './security/externalUrls';
 
 let mainWindow: BrowserWindow | null = null;
 let trayManager: TrayManager | null = null;
@@ -31,7 +33,38 @@ if (process.platform === 'win32') {
   app.setAppUserModelId(APP_USER_MODEL_ID);
 }
 
+/** Development only: run against a throwaway data dir instead of the installed app's data. */
+if (!app.isPackaged && process.env.APM_DEV_USER_DATA) {
+  app.setPath('userData', process.env.APM_DEV_USER_DATA);
+}
+
 log.transports.file.level = 'info';
+
+/**
+ * Lock down every web contents: no in-app navigation away from the bundled renderer, no new
+ * windows (allowlisted https links go to the OS browser instead), no <webview>.
+ */
+app.on('web-contents-created', (_event, contents) => {
+  const blockNavigation = (event: Electron.Event, url: string) => {
+    if (!isAppRendererUrl(url)) {
+      event.preventDefault();
+      log.warn('[security] blocked navigation to', url);
+    }
+  };
+  contents.on('will-navigate', blockNavigation);
+  contents.on('will-redirect', blockNavigation);
+  contents.on('will-attach-webview', (event) => {
+    event.preventDefault();
+  });
+  contents.setWindowOpenHandler(({ url }) => {
+    if (isAllowedExternalUrl(url)) {
+      void shell.openExternal(url);
+    } else {
+      log.warn('[security] blocked window.open to', url);
+    }
+    return { action: 'deny' };
+  });
+});
 
 /** Focus the one main window (tray “Manage”, shortcut, or second app launch). */
 function showExistingMainWindow(): void {
@@ -62,6 +95,10 @@ function createWindow(iconImage: Electron.NativeImage | null): void {
       preload: path.join(__dirname, '../preload/index.js'),
       nodeIntegration: false,
       contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
+      webviewTag: false,
+      spellcheck: false,
     },
   };
   if (iconImage && !iconImage.isEmpty()) {
@@ -168,6 +205,12 @@ if (!gotSingleInstanceLock) {
       if (appIcon && !appIcon.isEmpty() && app.dock) {
         app.dock.setIcon(appIcon);
       }
+
+      // The renderer needs no camera, notifications, geolocation, etc.
+      session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => {
+        callback(false);
+      });
+      session.defaultSession.setPermissionCheckHandler(() => false);
 
       openDatabase();
 

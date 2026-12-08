@@ -111,6 +111,7 @@ declare global {
         setLaunchAtLogin: (enabled: boolean) => Promise<{ success: true }>;
         getAppVersion: () => Promise<{ version: string }>;
         getAppIconDataUrl: () => Promise<string | null>;
+        openExternal: (url: string) => Promise<{ success: boolean }>;
       };
     };
   }

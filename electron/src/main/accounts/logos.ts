@@ -1,6 +1,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { getLogosDir } from '../bootstrap/appPaths';
+import { isInsideDir } from '../security/logoPolicy';
 
 async function ensureLogosDir(): Promise<void> {
   await fs.mkdir(getLogosDir(), { recursive: true });
@@ -8,9 +9,7 @@ async function ensureLogosDir(): Promise<void> {
 
 export async function copyLogoToStore(sourcePath: string, profileName: string): Promise<string> {
   const logosDir = getLogosDir();
-  const normalizedSource = path.normalize(sourcePath);
-  const normalizedLogos = path.normalize(logosDir);
-  if (normalizedSource.startsWith(normalizedLogos)) {
+  if (isInsideDir(sourcePath, logosDir)) {
     return sourcePath;
   }
   await ensureLogosDir();

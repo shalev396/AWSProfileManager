@@ -135,6 +135,8 @@ export interface ElectronAPI {
     setLaunchAtLogin: (enabled: boolean) => Promise<{ success: true }>;
     getAppVersion: () => Promise<{ version: string }>;
     getAppIconDataUrl: () => Promise<string | null>;
+    /** Opens an allowlisted https URL (AWS docs/console, project site) in the OS browser. */
+    openExternal: (url: string) => Promise<{ success: boolean }>;
   };
 }
 
@@ -189,6 +191,7 @@ const api: ElectronAPI = {
       ipcRenderer.invoke("app:setLaunchAtLogin", enabled),
     getAppVersion: () => ipcRenderer.invoke("app:getAppVersion"),
     getAppIconDataUrl: () => ipcRenderer.invoke("app:getAppIconDataUrl"),
+    openExternal: (url: string) => ipcRenderer.invoke("app:openExternal", url),
   },
 };
 
