@@ -136,7 +136,7 @@ async function updateTray(): Promise<void> {
   if (!trayManager) {return;}
 
   const svc = getAccountService();
-  const summaries = svc.listSummaries();
+  const summaries = await svc.listSummaries();
   const activeAccountId = svc.getActiveAccountId();
 
   const accountsForTray: TrayAccount[] = summaries.map((s: AccountSummary) => ({
@@ -161,7 +161,9 @@ async function updateTray(): Promise<void> {
         if (result.error) {
           const msg = result.requiresSsoLogin
             ? `${result.error} Open the app and use SSO Login.`
-            : result.error;
+            : result.requiresAwsLogin
+              ? `${result.error} Open the app to sign in.`
+              : result.error;
           trayManager?.showNotification('Error', msg);
         } else {
           trayManager?.showNotification('AWS Profile Switched', `Active profile: ${label}`);

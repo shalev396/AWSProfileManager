@@ -1,12 +1,13 @@
 import { Tray, Menu, nativeImage, Notification, app } from 'electron';
 import * as fs from 'fs';
 import { loadAppNativeImage } from './appIcon';
+import type { AuthType } from './accounts/types';
 export interface TrayAccount {
   id: string;
   profileName: string;
   displayName: string;
   logoPath?: string;
-  authType: 'iam' | 'sso';
+  authType: AuthType;
 }
 
 export class TrayManager {

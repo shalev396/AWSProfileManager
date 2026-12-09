@@ -6,7 +6,7 @@ import {
   StartDeviceAuthorizationCommand,
   CreateTokenCommand,
 } from '@aws-sdk/client-sso-oidc';
-import type { ResolvedAccount, IamSecretPayload, SsoSecretPayload } from '../accounts/types';
+import type { ResolvedAccount, SsoSecretPayload } from '../accounts/types';
 import { formatAwsSdkError, isOidcRegistrationExpired } from './awsErrors';
 
 export async function ensureOidcRegistration(
@@ -230,27 +230,10 @@ export async function refreshSsoAccessToken(params: {
 export async function getCallerIdentityForResolvedAccount(
   resolved: ResolvedAccount,
 ): Promise<{ account: string; arn: string; userId?: string }> {
-  if (resolved.authType === 'iam') {
-    const s = resolved.secret as IamSecretPayload;
-    const sts = new STSClient({
-      region: resolved.region || 'us-east-1',
-      credentials: {
-        accessKeyId: s.accessKeyId,
-        secretAccessKey: s.secretAccessKey,
-        ...(s.sessionToken != null && s.sessionToken !== ''
-          ? { sessionToken: s.sessionToken }
-          : {}),
-      },
-    });
-    const out = await sts.send(new GetCallerIdentityCommand({}));
-    return {
-      account: out.Account!,
-      arn: out.Arn!,
-      ...(out.UserId !== undefined ? { userId: out.UserId } : {}),
-    };
+  if (resolved.authType !== 'sso') {
+    throw new Error('Only IAM Identity Center accounts are verified through the SDK.');
   }
-
-  const s = resolved.secret as SsoSecretPayload;
+  const s: SsoSecretPayload = resolved.secret;
   const accessToken = s.accessToken;
   if (!accessToken) {
     throw new Error('Not logged in via SSO; use SSO Login.');

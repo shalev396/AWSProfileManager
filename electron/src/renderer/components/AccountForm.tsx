@@ -66,7 +66,7 @@ const AccountForm: React.FC<AccountFormProps> = ({
     let cancelled = false;
     void accountClient.getForEdit(editAccountId).then((res) => {
       if (cancelled || !res.success || !res.data) {return;}
-      const { summary, accessKeyId } = res.data;
+      const { summary } = res.data;
       const s = summary as Account;
       setFormData((prev) => {
         if (prev.id !== editAccountId) {return prev;}
@@ -81,7 +81,6 @@ const AccountForm: React.FC<AccountFormProps> = ({
           ssoRoleName: s.roleName || prev.ssoRoleName || "",
           ssoRegion: s.ssoRegion || prev.ssoRegion || "",
           ssoSessionName: s.ssoSessionName || prev.ssoSessionName || "",
-          ...(accessKeyId ? { accessKeyId } : {}),
         };
       });
     });

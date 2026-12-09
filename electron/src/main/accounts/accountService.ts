@@ -9,20 +9,18 @@ import {
   type SsoDeviceAuthorizationStarted,
 } from '../aws/awsMainProcess';
 import { formatAwsSdkError, isInvalidClientError } from '../aws/awsErrors';
+import {
+  assertProfileName,
+  assertRegion,
+  getAwsCli,
+  type AwsCliStatus,
+  type CallerIdentity,
+  type LoginHandle,
+} from '../aws/awsCli';
 import { getSecretService, isEncryptionAvailable } from '../security/secretService';
 import { getAccountRepository } from './accountRepository';
-import type { AccountRow, AccountSummary, IamSecretPayload, ResolvedAccount, SsoSecretPayload } from './types';
+import type { AccountRow, AccountSummary, ResolvedAccount, SsoSecretPayload } from './types';
 import { copyLogoToStore, removeStoredLogo } from './logos';
-
-export interface CreateIamInput {
-  profileName: string;
-  displayName?: string;
-  accessKeyId: string;
-  secretAccessKey: string;
-  region: string;
-  output: string;
-  logoPath?: string;
-}
 
 export interface CreateSsoInput {
   profileName: string;
@@ -32,15 +30,6 @@ export interface CreateSsoInput {
   ssoRoleName: string;
   ssoRegion: string;
   ssoSessionName?: string;
-  region: string;
-  output: string;
-  logoPath?: string;
-}
-
-export interface UpdateIamInput {
-  displayName?: string;
-  accessKeyId?: string;
-  secretAccessKey?: string;
   region: string;
   output: string;
   logoPath?: string;
@@ -58,17 +47,41 @@ export interface UpdateSsoInput {
   logoPath?: string;
 }
 
-function nowIso(): string {
-  return new Date().toISOString();
+export interface CreateLoginInput {
+  profileName: string;
+  displayName?: string;
+  region: string;
+  output: string;
+  logoPath?: string;
 }
 
-function parseIamSecret(json: string): IamSecretPayload {
-  const o = JSON.parse(json) as IamSecretPayload;
-  return {
-    accessKeyId: o.accessKeyId,
-    secretAccessKey: o.secretAccessKey,
-    sessionToken: o.sessionToken ?? null,
-  };
+export interface UpdateLoginInput {
+  displayName?: string;
+  region: string;
+  output: string;
+  logoPath?: string;
+}
+
+export interface SwitchResult {
+  verified: boolean;
+  identity?: CallerIdentity;
+  error?: string;
+  requiresSsoLogin?: boolean;
+  requiresAwsLogin?: boolean;
+}
+
+const OUTPUT_FORMATS = new Set(['json', 'text', 'table', 'yaml', 'yaml-stream']);
+
+function normalizeOutput(output: string | undefined): string {
+  return output && OUTPUT_FORMATS.has(output) ? output : 'json';
+}
+
+const LEGACY_ERROR =
+  'This profile uses long-lived access keys, which are no longer supported. ' +
+  'Convert it to AWS sign-in or remove the keys (Settings → Legacy access keys).';
+
+function nowIso(): string {
+  return new Date().toISOString();
 }
 
 function parseSsoSecret(json: string): SsoSecretPayload {
@@ -86,12 +99,19 @@ function isUnauthorized(e: unknown): boolean {
 const SSO_ACCESS_REFRESH_SKEW_MS = 60_000;
 
 export class AccountService {
+  /** In-flight `aws login` processes, by account id. */
+  private readonly loginsInFlight = new Map<string, LoginHandle>();
+
   private secret() {
     return getSecretService();
   }
 
   private repo() {
     return getAccountRepository();
+  }
+
+  private cli() {
+    return getAwsCli();
   }
 
   assertEncryption(): void {
@@ -106,25 +126,43 @@ export class AccountService {
    * List accounts for the UI. For SSO, OIDC access-token expiry in the encrypted secret
    * (`accessTokenExpiresAt`) is the source of truth; `accounts.expires_at` can lag if older
    * code paths only updated one side — prefer the secret so the card matches right after SSO Login.
+   * For AWS sign-in, `signedIn` is whether the CLI's login cache file exists (cheap fs check).
    */
-  listSummaries(): AccountSummary[] {
+  async listSummaries(): Promise<AccountSummary[]> {
     const summaries = this.repo().listAccounts();
-    return summaries.map((summary) => {
-      if (summary.authType !== 'sso') {return summary;}
+    const out: AccountSummary[] = [];
+    for (const summary of summaries) {
+      if (summary.authType === 'iam') {
+        out.push({ ...summary, legacy: true });
+        continue;
+      }
+      if (summary.authType === 'login') {
+        out.push({ ...summary, signedIn: await this.isLoginSignedIn(summary.profileName) });
+        continue;
+      }
       const row = this.repo().getById(summary.id);
-      if (!row) {return summary;}
-      const raw = this.secret().getSecret(row.secretKey);
-      if (!raw) {return summary;}
+      const raw = row && isEncryptionAvailable() ? this.secret().getSecret(row.secretKey) : null;
+      if (!row || !raw) {
+        out.push(summary);
+        continue;
+      }
       const s = parseSsoSecret(raw);
       const secretExp = s.accessTokenExpiresAt;
       if (secretExp != null && secretExp !== '' && !Number.isNaN(Date.parse(secretExp))) {
         if (row.expiresAt !== secretExp) {
           this.repo().updateAccount(summary.id, { expiresAt: secretExp });
         }
-        return { ...summary, expiresAt: secretExp };
+        out.push({ ...summary, expiresAt: secretExp });
+        continue;
       }
-      return summary;
-    });
+      out.push(summary);
+    }
+    return out;
+  }
+
+  private async isLoginSignedIn(profileName: string): Promise<boolean> {
+    const session = await awsFiles.getLoginSession(profileName);
+    return session !== null && (await awsFiles.loginCacheExists(session));
   }
 
   getActiveAccountId(): string | null {
@@ -140,17 +178,20 @@ export class AccountService {
     if (!row) {
       throw new Error('Account not found');
     }
+    if (row.authType === 'iam') {
+      throw new Error(LEGACY_ERROR);
+    }
+    if (row.authType === 'login') {
+      return { ...row, secret: {} };
+    }
     const raw = this.secret().getSecret(row.secretKey);
     if (raw === null) {
       throw new Error('Missing encrypted secret for account');
     }
-    if (row.authType === 'iam') {
-      return { ...row, secret: parseIamSecret(raw) };
-    }
     return { ...row, secret: parseSsoSecret(raw) };
   }
 
-  getPublicEditFields(id: string): { summary: AccountSummary; accessKeyId?: string } {
+  getPublicEditFields(id: string): { summary: AccountSummary } {
     const row = this.repo().getById(id);
     if (!row) {
       throw new Error('Account not found');
@@ -171,14 +212,8 @@ export class AccountService {
       ...(row.ssoSessionName ? { ssoSessionName: row.ssoSessionName } : {}),
       ...(row.expiresAt != null ? { expiresAt: row.expiresAt } : {}),
       ...(row.logoPath != null ? { logoPath: row.logoPath } : {}),
+      ...(row.authType === 'iam' ? { legacy: true } : {}),
     };
-    if (row.authType === 'iam') {
-      const raw = this.secret().getSecret(row.secretKey);
-      if (raw) {
-        const p = parseIamSecret(raw);
-        return { summary, accessKeyId: p.accessKeyId };
-      }
-    }
     return { summary };
   }
 
@@ -281,19 +316,21 @@ export class AccountService {
     }
   }
 
+
+  /**
+   * Writes the profile's non-secret config to ~/.aws/config. Never writes access keys:
+   * legacy `iam` accounts are intentionally not materialized.
+   */
   private async materializeToAwsFiles(resolved: ResolvedAccount): Promise<void> {
     const row = resolved;
-    if (row.authType === 'iam') {
-      const s = resolved.secret as IamSecretPayload;
-      await awsFiles.upsertProfileCredentials(row.profileName, s.accessKeyId, s.secretAccessKey);
-      await awsFiles.upsertProfileConfig(
-        row.profileName,
-        row.region || 'us-east-1',
-        row.output || 'json',
-      );
+    if (row.authType === 'login') {
+      await awsFiles.upsertLoginProfileConfig(row.profileName, row.region || 'us-east-1', row.output || 'json');
       return;
     }
-    const s = resolved.secret as SsoSecretPayload;
+    if (row.authType !== 'sso') {
+      return;
+    }
+    const s = resolved.secret;
     const sessionName = row.ssoSessionName || `${row.profileName}-session`;
     await awsFiles.upsertSsoProfileConfig({
       profileName: row.profileName,
@@ -328,23 +365,31 @@ export class AccountService {
     }
   }
 
-  async createIamAccount(input: CreateIamInput): Promise<string> {
-    this.assertEncryption();
+  // -------------------------------------------------------------------------------------------
+  // AWS sign-in (`aws login`) accounts
+  // -------------------------------------------------------------------------------------------
+
+  async getAwsCliStatus(force = false): Promise<AwsCliStatus> {
+    return this.cli().detect(force);
+  }
+
+  /** Creates an AWS sign-in account. Stores no AWS secret; sign-in happens via `awsSignIn`. */
+  async createLoginAccount(input: CreateLoginInput): Promise<string> {
+    assertProfileName(input.profileName);
+    assertRegion(input.region);
+    if (input.profileName === 'default') {
+      throw new Error('"default" is managed by the app when you activate a profile; pick another name.');
+    }
     if (this.repo().getByProfileName(input.profileName)) {
       throw new Error(`Profile "${input.profileName}" already exists`);
     }
+    if (await awsFiles.profileHasStaticKeys(input.profileName)) {
+      throw new Error(
+        `Profile "${input.profileName}" has access keys in your AWS files. Remove them or pick another name.`,
+      );
+    }
     const id = randomUUID();
-    const secretKey = randomUUID();
     const t = nowIso();
-    const display = input.displayName?.trim() || input.profileName;
-
-    const payload: IamSecretPayload = {
-      accessKeyId: input.accessKeyId,
-      secretAccessKey: input.secretAccessKey,
-      sessionToken: null,
-    };
-    this.secret().saveSecret(secretKey, JSON.stringify(payload));
-
     let logoPath: string | null = null;
     if (input.logoPath) {
       try {
@@ -353,30 +398,164 @@ export class AccountService {
         logoPath = null;
       }
     }
-
     const row: AccountRow = {
       id,
-      name: display,
-      authType: 'iam',
+      name: input.displayName?.trim() || input.profileName,
+      authType: 'login',
       awsAccountId: '',
       profileName: input.profileName,
       roleName: '',
-      region: input.region || 'us-east-1',
-      output: input.output || 'json',
+      region: input.region,
+      output: normalizeOutput(input.output),
       startUrl: '',
       ssoRegion: '',
       ssoSessionName: '',
-      secretKey,
+      // Placeholder only (column is NOT NULL UNIQUE); no secrets row is ever written for login.
+      secretKey: `login:${randomUUID()}`,
       expiresAt: null,
       logoPath,
       createdAt: t,
       updatedAt: t,
     };
     this.repo().insertAccount(row);
-
-    const resolved = this.getResolvedById(id);
-    await this.materializeToAwsFiles(resolved);
+    await this.materializeToAwsFiles(this.getResolvedById(id));
     return id;
+  }
+
+  async updateLoginAccount(id: string, input: UpdateLoginInput): Promise<void> {
+    const row = this.repo().getById(id);
+    if (row?.authType !== 'login') {
+      throw new Error('AWS sign-in account not found');
+    }
+    assertRegion(input.region);
+    let logoPath: string | null = row.logoPath;
+    if (input.logoPath !== undefined) {
+      if (input.logoPath) {
+        try {
+          logoPath = await copyLogoToStore(input.logoPath, row.profileName);
+        } catch {
+          logoPath = row.logoPath;
+        }
+      } else {
+        await removeStoredLogo(row.profileName);
+        logoPath = null;
+      }
+    }
+    this.repo().updateAccount(id, {
+      name: input.displayName !== undefined ? input.displayName.trim() || row.profileName : row.name,
+      region: input.region,
+      output: normalizeOutput(input.output),
+      logoPath,
+    });
+    await this.materializeToAwsFiles(this.getResolvedById(id));
+    if (this.repo().getActiveAccountId() === id && (await awsFiles.getLoginSession(row.profileName))) {
+      await awsFiles.setDefaultFromProfile(row.profileName);
+    }
+  }
+
+  /**
+   * Runs `aws login --profile P --region R [--remote]`. The CLI opens the browser (or, in remote
+   * mode, prints a URL and waits for the pasted code) and writes `login_session` to
+   * ~/.aws/config plus short-lived credentials to its own cache. Nothing secret passes through
+   * the app.
+   */
+  async awsSignIn(
+    id: string,
+    opts: { remote: boolean; onUrl?: (url: string) => void },
+  ): Promise<{ identity?: CallerIdentity }> {
+    const row = this.repo().getById(id);
+    if (row?.authType !== 'login') {
+      throw new Error('AWS sign-in account not found');
+    }
+    if (this.loginsInFlight.has(id)) {
+      throw new Error('Sign-in is already in progress for this profile.');
+    }
+    const region = row.region || 'us-east-1';
+    const { previousLoginSession } = await awsFiles.prepareLoginProfileConfig(
+      row.profileName,
+      region,
+      row.output || 'json',
+    );
+    let handle: LoginHandle;
+    try {
+      handle = await this.cli().login({
+        profile: row.profileName,
+        region,
+        remote: opts.remote,
+        ...(opts.onUrl ? { onUrl: opts.onUrl } : {}),
+      });
+    } catch (e) {
+      if (previousLoginSession) {
+        await awsFiles.setLoginSession(row.profileName, previousLoginSession);
+      }
+      throw e;
+    }
+    this.loginsInFlight.set(id, handle);
+    try {
+      await handle.done;
+    } catch (e) {
+      if (previousLoginSession && !(await awsFiles.getLoginSession(row.profileName))) {
+        await awsFiles.setLoginSession(row.profileName, previousLoginSession);
+      }
+      throw e;
+    } finally {
+      this.loginsInFlight.delete(id);
+    }
+
+    const session = await awsFiles.getLoginSession(row.profileName);
+    if (!session) {
+      throw new Error('aws login finished but did not record a login_session for this profile.');
+    }
+    // The CLI does not save --region when it has no terminal; make sure the profile keeps it.
+    await awsFiles.upsertLoginProfileConfig(row.profileName, region, row.output || 'json');
+    const accountId = awsFiles.accountIdFromLoginSession(session);
+    if (accountId) {
+      this.repo().updateAccount(id, { awsAccountId: accountId });
+    }
+    if (this.repo().getActiveAccountId() === id) {
+      await awsFiles.setDefaultFromProfile(row.profileName);
+    }
+    try {
+      return { identity: await this.cli().getCallerIdentity(row.profileName) };
+    } catch {
+      return {};
+    }
+  }
+
+  /** Remote sign-in: forward the code the user pasted to the waiting `aws login --remote`. */
+  submitAwsLoginCode(id: string, code: string): void {
+    const handle = this.loginsInFlight.get(id);
+    if (!handle) {
+      throw new Error('No sign-in is waiting for a code.');
+    }
+    handle.submitCode(code);
+  }
+
+  cancelAwsSignIn(id: string): void {
+    this.loginsInFlight.get(id)?.cancel();
+  }
+
+  cancelAllSignIns(): void {
+    for (const h of this.loginsInFlight.values()) {
+      h.cancel();
+    }
+  }
+
+  /** `aws logout --profile P`, then delete the cache file directly in case the CLI is gone. */
+  private async logoutLoginProfile(profileName: string): Promise<void> {
+    const session = await awsFiles.getLoginSession(profileName);
+    let cliError: unknown = null;
+    try {
+      await this.cli().logout(profileName);
+    } catch (e) {
+      cliError = e;
+    }
+    if (session) {
+      await awsFiles.deleteLoginCacheFile(session);
+    }
+    if (cliError && session && (await awsFiles.loginCacheExists(session))) {
+      throw cliError;
+    }
   }
 
   async createSsoAccount(input: CreateSsoInput): Promise<string> {
@@ -424,61 +603,6 @@ export class AccountService {
     const resolved = this.getResolvedById(id);
     await this.materializeToAwsFiles(resolved);
     return id;
-  }
-
-  async updateIamAccount(id: string, input: UpdateIamInput): Promise<void> {
-    this.assertEncryption();
-    const row = this.repo().getById(id);
-    if (row?.authType !== 'iam') {
-      throw new Error('IAM account not found');
-    }
-
-    let logoPath: string | null = row.logoPath;
-    if (input.logoPath !== undefined) {
-      if (input.logoPath) {
-        try {
-          logoPath = await copyLogoToStore(input.logoPath, row.profileName);
-        } catch {
-          logoPath = row.logoPath;
-        }
-      } else {
-        await removeStoredLogo(row.profileName);
-        logoPath = null;
-      }
-    }
-
-    const raw = this.secret().getSecret(row.secretKey);
-    if (!raw) {
-      throw new Error('Missing secret');
-    }
-    let payload = parseIamSecret(raw);
-    if (input.accessKeyId) {
-      payload = {
-        ...payload,
-        accessKeyId: input.accessKeyId,
-      };
-    }
-    if (input.secretAccessKey && input.secretAccessKey.trim() !== '') {
-      payload = {
-        ...payload,
-        secretAccessKey: input.secretAccessKey,
-      };
-    }
-    this.secret().saveSecret(row.secretKey, JSON.stringify(payload));
-
-    const nextName =
-      input.displayName !== undefined
-        ? input.displayName.trim() || row.profileName
-        : row.name;
-    this.repo().updateAccount(id, {
-      name: nextName,
-      region: input.region,
-      output: input.output,
-      logoPath,
-    });
-
-    const resolved = this.getResolvedById(id);
-    await this.materializeToAwsFiles(resolved);
   }
 
   async updateSsoAccount(id: string, input: UpdateSsoInput): Promise<void> {
@@ -529,6 +653,14 @@ export class AccountService {
     if (!row) {
       return;
     }
+    if (row.authType === 'login') {
+      this.cancelAwsSignIn(id);
+      await this.logoutLoginProfile(row.profileName).catch(() => undefined);
+    } else if (row.authType === 'sso' && row.startUrl) {
+      await awsFiles.deleteSsoLoginCache(row.startUrl, row.ssoSessionName || `${row.profileName}-session`);
+    } else if (row.authType === 'iam') {
+      await this.scrubLegacyKeys(row);
+    }
     await awsFiles.deleteProfile(row.profileName);
     await removeStoredLogo(row.profileName);
     const sk = row.secretKey;
@@ -539,25 +671,58 @@ export class AccountService {
     this.secret().deleteSecret(sk);
   }
 
-  async switchAccount(id: string): Promise<{
-    verified: boolean;
-    identity?: { account: string; arn: string; userId?: string };
-    error?: string;
-    requiresSsoLogin?: boolean;
-  }> {
+  /** Removes a legacy account's access keys from the AWS files (and their .bak copies). */
+  private async scrubLegacyKeys(row: AccountRow): Promise<void> {
+    let accessKeyId: string | null = null;
+    let secretAccessKey: string | null = null;
+    try {
+      const raw = isEncryptionAvailable() ? this.secret().getSecret(row.secretKey) : null;
+      if (raw) {
+        const p = JSON.parse(raw) as { accessKeyId?: unknown; secretAccessKey?: unknown };
+        accessKeyId = typeof p.accessKeyId === 'string' ? p.accessKeyId : null;
+        secretAccessKey = typeof p.secretAccessKey === 'string' ? p.secretAccessKey : null;
+      }
+    } catch {
+      /* fall back to scrubbing by profile name */
+    }
+    await awsFiles.scrubAccessKeyFromAwsFiles({ profileName: row.profileName, accessKeyId, secretAccessKey });
+  }
+
+  async switchAccount(id: string): Promise<SwitchResult> {
     const row = this.repo().getById(id);
     if (!row) {
       return { verified: false, error: 'Account not found' };
     }
-    if (row.authType === 'sso') {
-      const gate = await this.ensureSsoOidcSessionUsable(id);
-      if (!gate.ok) {
+    if (row.authType === 'iam') {
+      return { verified: false, error: LEGACY_ERROR };
+    }
+    if (row.authType === 'login') {
+      if (!(await this.isLoginSignedIn(row.profileName))) {
         return {
           verified: false,
-          error: gate.message,
-          requiresSsoLogin: true,
+          error: `You are signed out of "${row.name || row.profileName}". Sign in to use it.`,
+          requiresAwsLogin: true,
         };
       }
+      try {
+        await awsFiles.setDefaultFromProfile(row.profileName);
+        this.repo().setActiveAccountId(id);
+      } catch (e: unknown) {
+        return { verified: false, error: (e as Error).message };
+      }
+      try {
+        return { verified: true, identity: await this.cli().getCallerIdentity(row.profileName) };
+      } catch {
+        return { verified: false };
+      }
+    }
+    const gate = await this.ensureSsoOidcSessionUsable(id);
+    if (!gate.ok) {
+      return {
+        verified: false,
+        error: gate.message,
+        requiresSsoLogin: true,
+      };
     }
     try {
       const resolved = this.getResolvedById(id);
@@ -575,18 +740,25 @@ export class AccountService {
     }
   }
 
-  async verifyAccountIdentity(
-    id: string,
-  ): Promise<{ account: string; arn: string; userId?: string }> {
+  async verifyAccountIdentity(id: string): Promise<CallerIdentity> {
+    const row = this.repo().getById(id);
+    if (!row) {
+      throw new Error('Account not found');
+    }
+    if (row.authType === 'iam') {
+      throw new Error(LEGACY_ERROR);
+    }
+    if (row.authType === 'login') {
+      return this.cli().getCallerIdentity(row.profileName);
+    }
     let resolved = this.getResolvedById(id);
     try {
       return await getCallerIdentityForResolvedAccount(resolved);
     } catch (e: unknown) {
-      if (resolved.authType !== 'sso' || !isUnauthorized(e)) {
+      if (!isUnauthorized(e)) {
         throw e;
       }
-      const row = this.repo().getById(id)!;
-      const s = resolved.secret as SsoSecretPayload;
+      const s = resolved.secret;
       if (!s.refreshToken || !s.oidcClientId || s.oidcClientSecret === undefined) {
         throw e;
       }

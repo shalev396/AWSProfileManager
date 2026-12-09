@@ -1,4 +1,8 @@
-import type { AccountFormData, SsoDeviceAuthorizationEvent } from "../types";
+import type {
+  AccountFormData,
+  AwsLoginUrlEvent,
+  SsoDeviceAuthorizationEvent,
+} from "../types";
 
 /** Typed facade over `window.electron.accounts` */
 export const accountClient = {
@@ -12,8 +16,21 @@ export const accountClient = {
   onSsoDeviceAuthorization: (
     callback: (payload: SsoDeviceAuthorizationEvent) => void,
   ) => window.electron.accounts.onSsoDeviceAuthorization(callback),
+  awsLogin: (accountId: string, remote: boolean) =>
+    window.electron.accounts.awsLogin(accountId, { remote }),
+  awsLoginSubmitCode: (accountId: string, code: string) =>
+    window.electron.accounts.awsLoginSubmitCode(accountId, code),
+  awsLoginCancel: (accountId: string) =>
+    window.electron.accounts.awsLoginCancel(accountId),
+  onAwsLoginUrl: (callback: (payload: AwsLoginUrlEvent) => void) =>
+    window.electron.accounts.onAwsLoginUrl(callback),
+  cliStatus: (force = false) => window.electron.aws.cliStatus(force),
 
-  async create(data: AccountFormData) {
+  async create(data: AccountFormData): Promise<{
+    success: boolean;
+    data?: { id: string };
+    error?: string;
+  }> {
     if (data.authType === "sso") {
       const { ssoStartUrl, ssoAccountId, ssoRoleName } = data;
       if (
@@ -21,10 +38,7 @@ export const accountClient = {
         ssoAccountId === undefined ||
         ssoRoleName === undefined
       ) {
-        return Promise.resolve({
-          success: false as const,
-          error: "Missing SSO fields",
-        });
+        return { success: false, error: "Missing SSO fields" };
       }
       return window.electron.accounts.createSso({
         profileName: data.profileName,
@@ -41,20 +55,24 @@ export const accountClient = {
         ...(data.logoPath !== undefined ? { logoPath: data.logoPath } : {}),
       });
     }
-    return window.electron.accounts.createIam({
-      profileName: data.profileName,
-      accessKeyId: data.accessKeyId,
-      secretAccessKey: data.secretAccessKey,
-      region: data.region,
-      output: data.output,
-      ...(data.displayName !== undefined ? { displayName: data.displayName } : {}),
-      ...(data.logoPath !== undefined ? { logoPath: data.logoPath } : {}),
-    });
+    if (data.authType === "login") {
+      return window.electron.accounts.createLogin({
+        profileName: data.profileName,
+        region: data.region,
+        output: data.output,
+        ...(data.displayName !== undefined ? { displayName: data.displayName } : {}),
+        ...(data.logoPath !== undefined ? { logoPath: data.logoPath } : {}),
+      });
+    }
+    return {
+      success: false,
+      error: "Access keys are no longer supported. Use AWS sign-in or IAM Identity Center.",
+    };
   },
 
-  async update(data: AccountFormData) {
+  async update(data: AccountFormData): Promise<{ success: boolean; error?: string }> {
     if (!data.id) {
-      return { success: false as const, error: "Missing account id" };
+      return { success: false, error: "Missing account id" };
     }
     if (data.authType === "sso") {
       const { ssoStartUrl, ssoAccountId, ssoRoleName } = data;
@@ -63,10 +81,7 @@ export const accountClient = {
         ssoAccountId === undefined ||
         ssoRoleName === undefined
       ) {
-        return Promise.resolve({
-          success: false as const,
-          error: "Missing SSO fields",
-        });
+        return { success: false, error: "Missing SSO fields" };
       }
       return window.electron.accounts.updateSso({
         id: data.id,
@@ -83,14 +98,18 @@ export const accountClient = {
         ...(data.logoPath !== undefined ? { logoPath: data.logoPath } : {}),
       });
     }
-    return window.electron.accounts.updateIam({
-      id: data.id,
-      region: data.region,
-      output: data.output,
-      ...(data.displayName !== undefined ? { displayName: data.displayName } : {}),
-      ...(data.accessKeyId ? { accessKeyId: data.accessKeyId } : {}),
-      ...(data.secretAccessKey ? { secretAccessKey: data.secretAccessKey } : {}),
-      ...(data.logoPath !== undefined ? { logoPath: data.logoPath } : {}),
-    });
+    if (data.authType === "login") {
+      return window.electron.accounts.updateLogin({
+        id: data.id,
+        region: data.region,
+        output: data.output,
+        ...(data.displayName !== undefined ? { displayName: data.displayName } : {}),
+        ...(data.logoPath !== undefined ? { logoPath: data.logoPath } : {}),
+      });
+    }
+    return {
+      success: false,
+      error: "Legacy access-key profiles are read-only. Convert them to AWS sign-in.",
+    };
   },
 };

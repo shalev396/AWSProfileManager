@@ -1,5 +1,13 @@
-export type AuthType = 'iam' | 'sso';
+/**
+ * - `login`: AWS sign-in via `aws login` (CLI >= 2.32). The app stores no AWS secrets; the CLI
+ *   keeps short-lived credentials + refresh token in ~/.aws/login/cache.
+ * - `sso`: IAM Identity Center device flow (tokens encrypted with safeStorage).
+ * - `iam`: LEGACY long-lived access keys. Read-only: cannot be created, edited or activated;
+ *   only migrated to `login` or removed.
+ */
+export type AuthType = 'iam' | 'sso' | 'login';
 
+/** Legacy only: read to locate/remove old keys, never written. */
 export interface IamSecretPayload {
   accessKeyId: string;
   secretAccessKey: string;
@@ -51,17 +59,21 @@ export interface AccountSummary {
   ssoSessionName?: string;
   expiresAt?: string | null;
   logoPath?: string;
+  /** AWS sign-in: whether the CLI login cache for this profile's session exists. */
+  signedIn?: boolean;
+  /** Legacy access-key account (read-only, cannot be activated). */
+  legacy?: boolean;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface ResolvedAccount extends AccountRow {
-  secret: IamSecretPayload | SsoSecretPayload;
+  /** SSO tokens; always `{}` for AWS sign-in accounts (the app holds no AWS secrets for them). */
+  secret: SsoSecretPayload;
 }
 
-/** Edit form: IAM access key id only; SSO fields from row */
+/** Edit form fields (no secrets). */
 export interface AccountEditPublic {
-  accessKeyId?: string;
   ssoSessionName?: string;
   ssoAccountId?: string;
   ssoRoleName?: string;

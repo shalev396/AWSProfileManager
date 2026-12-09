@@ -14,6 +14,7 @@ import {
 import { getAssetsDir } from '../appIcon';
 import type { SsoDeviceAuthorizationStarted } from '../aws/awsMainProcess';
 import { formatAwsSdkError } from '../aws/awsErrors';
+import { assertProfileName, assertRegion } from '../aws/awsCli';
 import { createSenderGuard } from '../security/ipcSender';
 import { isAppRendererUrl } from '../security/rendererLocation';
 import { isAllowedExternalUrl } from '../security/externalUrls';
@@ -62,24 +63,6 @@ export function setTrayUpdateCallback(callback: () => void): void {
 export function notifyRendererStateChanged(): void {
   if (mainWindowRef && !mainWindowRef.isDestroyed()) {
     mainWindowRef.webContents.send('app:stateChanged');
-  }
-}
-
-function validateProfileName(profileName: string): void {
-  if (!profileName || !/^[a-zA-Z0-9-_]+$/.test(profileName)) {
-    throw new Error('Profile name must contain only letters, numbers, hyphens, and underscores');
-  }
-}
-
-function validateAccessKey(accessKeyId: string): void {
-  if (!accessKeyId || accessKeyId.length < 16) {
-    throw new Error('Invalid access key ID');
-  }
-}
-
-function validateSecretKey(secretAccessKey: string): void {
-  if (!secretAccessKey || secretAccessKey.length < 40) {
-    throw new Error('Invalid secret access key (must be at least 40 characters)');
   }
 }
 
@@ -192,8 +175,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
 
   handle('accounts:list', async () => {
     try {
-      const svc = getAccountService();
-      const data = svc.listSummaries();
+      const data = await getAccountService().listSummaries();
       return { success: true, data };
     } catch (error: unknown) {
       return { success: false, error: (error as Error).message };
@@ -211,9 +193,8 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
 
   handle('accounts:getForEdit', async (_event, accountId: string) => {
     try {
-      const svc = getAccountService();
-      const { summary, accessKeyId } = svc.getPublicEditFields(accountId);
-      return { success: true, data: { summary, accessKeyId } };
+      const { summary } = getAccountService().getPublicEditFields(accountId);
+      return { success: true, data: { summary } };
     } catch (error: unknown) {
       return { success: false, error: (error as Error).message };
     }
@@ -228,35 +209,38 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
     }
   });
 
+  // There is deliberately no create/update handler for access-key accounts: the app no longer
+  // accepts long-lived keys. Profiles get credentials only via AWS sign-in or IAM Identity Center.
+
+  handle('aws:cliStatus', async (_event, force: unknown) => {
+    try {
+      return { success: true, data: await getAccountService().getAwsCliStatus(force === true) };
+    } catch (error: unknown) {
+      return { success: false, error: (error as Error).message };
+    }
+  });
+
   handle(
-    'accounts:createIam',
+    'accounts:createLogin',
     async (
       _event,
       accountData: {
         profileName: string;
         displayName?: string;
-        accessKeyId: string;
-        secretAccessKey: string;
         region: string;
         output: string;
         logoPath?: string;
       },
     ) => {
       try {
-        getAccountService().assertEncryption();
-        validateProfileName(accountData.profileName);
-        validateAccessKey(accountData.accessKeyId);
-        validateSecretKey(accountData.secretAccessKey);
+        assertProfileName(accountData.profileName);
+        assertRegion(accountData.region);
         const logoPath = await resolveLogoInput(accountData.logoPath);
-        const id = await getAccountService().createIamAccount({
+        const id = await getAccountService().createLoginAccount({
           profileName: accountData.profileName,
-          accessKeyId: accountData.accessKeyId,
-          secretAccessKey: accountData.secretAccessKey,
-          region: accountData.region || 'us-east-1',
+          region: accountData.region,
           output: accountData.output || 'json',
-          ...(accountData.displayName !== undefined
-            ? { displayName: accountData.displayName }
-            : {}),
+          ...(typeof accountData.displayName === 'string' ? { displayName: accountData.displayName } : {}),
           ...(logoPath !== undefined ? { logoPath } : {}),
         });
         trayUpdateCallback?.();
@@ -267,6 +251,73 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
       }
     },
   );
+
+  handle(
+    'accounts:updateLogin',
+    async (
+      _event,
+      payload: { id: string; displayName?: string; region: string; output: string; logoPath?: string },
+    ) => {
+      try {
+        assertRegion(payload.region);
+        const logoPath = await resolveLogoInput(payload.logoPath);
+        await getAccountService().updateLoginAccount(payload.id, {
+          region: payload.region,
+          output: payload.output || 'json',
+          ...(typeof payload.displayName === 'string' ? { displayName: payload.displayName } : {}),
+          ...(logoPath !== undefined ? { logoPath } : {}),
+        });
+        trayUpdateCallback?.();
+        notifyRendererStateChanged();
+        return { success: true };
+      } catch (error: unknown) {
+        return { success: false, error: (error as Error).message };
+      }
+    },
+  );
+
+  handle('accounts:awsLogin', async (event, accountId: string, opts: unknown) => {
+    const remote = typeof opts === 'object' && opts !== null && (opts as { remote?: unknown }).remote === true;
+    try {
+      const result = await getAccountService().awsSignIn(accountId, {
+        remote,
+        onUrl: (url) => {
+          if (!event.sender.isDestroyed()) {
+            event.sender.send('accounts:awsLoginUrl', {
+              accountId,
+              url,
+              openable: isAllowedExternalUrl(url),
+            });
+          }
+        },
+      });
+      trayUpdateCallback?.();
+      notifyRendererStateChanged();
+      return { success: true, ...(result.identity ? { identity: result.identity } : {}) };
+    } catch (error: unknown) {
+      log.error('[accounts:awsLogin]', (error as Error).message);
+      trayUpdateCallback?.();
+      notifyRendererStateChanged();
+      return { success: false, error: (error as Error).message || 'Sign-in failed' };
+    }
+  });
+
+  handle('accounts:awsLoginSubmitCode', async (_event, accountId: string, code: unknown) => {
+    try {
+      if (typeof code !== 'string') {
+        throw new Error('Missing code');
+      }
+      getAccountService().submitAwsLoginCode(accountId, code);
+      return { success: true };
+    } catch (error: unknown) {
+      return { success: false, error: (error as Error).message };
+    }
+  });
+
+  handle('accounts:awsLoginCancel', async (_event, accountId: string) => {
+    getAccountService().cancelAwsSignIn(accountId);
+    return { success: true };
+  });
 
   handle(
     'accounts:createSso',
@@ -287,7 +338,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
     ) => {
       try {
         getAccountService().assertEncryption();
-        validateProfileName(accountData.profileName);
+        assertProfileName(accountData.profileName);
         if (!accountData.ssoStartUrl || !accountData.ssoAccountId || !accountData.ssoRoleName) {
           throw new Error('SSO Start URL, Account ID, and Role Name are required');
         }
@@ -311,48 +362,6 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
         trayUpdateCallback?.();
         notifyRendererStateChanged();
         return { success: true, data: { id } };
-      } catch (error: unknown) {
-        return { success: false, error: (error as Error).message };
-      }
-    },
-  );
-
-  handle(
-    'accounts:updateIam',
-    async (
-      _event,
-      payload: {
-        id: string;
-        displayName?: string;
-        accessKeyId?: string;
-        secretAccessKey?: string;
-        region: string;
-        output: string;
-        logoPath?: string;
-      },
-    ) => {
-      try {
-        getAccountService().assertEncryption();
-        if (payload.accessKeyId) {
-          validateAccessKey(payload.accessKeyId);
-        }
-        if (payload.secretAccessKey && payload.secretAccessKey.trim() !== '') {
-          validateSecretKey(payload.secretAccessKey);
-        }
-        const logoPath = await resolveLogoInput(payload.logoPath);
-        await getAccountService().updateIamAccount(payload.id, {
-          region: payload.region || 'us-east-1',
-          output: payload.output || 'json',
-          ...(payload.displayName !== undefined ? { displayName: payload.displayName } : {}),
-          ...(payload.accessKeyId !== undefined ? { accessKeyId: payload.accessKeyId } : {}),
-          ...(payload.secretAccessKey !== undefined
-            ? { secretAccessKey: payload.secretAccessKey }
-            : {}),
-          ...(logoPath !== undefined ? { logoPath } : {}),
-        });
-        trayUpdateCallback?.();
-        notifyRendererStateChanged();
-        return { success: true };
       } catch (error: unknown) {
         return { success: false, error: (error as Error).message };
       }
@@ -417,7 +426,6 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
 
   handle('accounts:switch', async (_event, accountId: string) => {
     try {
-      getAccountService().assertEncryption();
       const result = await getAccountService().switchAccount(accountId);
       trayUpdateCallback?.();
       notifyRendererStateChanged();
@@ -426,6 +434,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
           success: false,
           error: result.error,
           ...(result.requiresSsoLogin ? { requiresSsoLogin: true as const } : {}),
+          ...(result.requiresAwsLogin ? { requiresAwsLogin: true as const } : {}),
         };
       }
       return {
@@ -440,7 +449,6 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
 
   handle('accounts:verify', async (_event, accountId: string) => {
     try {
-      getAccountService().assertEncryption();
       const identity = await getAccountService().verifyAccountIdentity(accountId);
       return { success: true, identity };
     } catch (error: unknown) {

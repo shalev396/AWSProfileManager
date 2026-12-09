@@ -1,4 +1,4 @@
-export type AuthType = "iam" | "sso";
+export type AuthType = "iam" | "sso" | "login";
 
 /** Payload from main when IAM Identity Center device authorization starts (before browser opens). */
 export interface SsoDeviceAuthorizationEvent {
@@ -42,4 +42,12 @@ export interface AccountFormData {
   output: string;
   logoPath?: string;
   displayName?: string;
+}
+
+/** Sent by main when `aws login` prints its sign-in URL (remote mode needs it shown). */
+export interface AwsLoginUrlEvent {
+  accountId: string;
+  url: string;
+  /** Whether main will open it (allowlisted AWS sign-in host). */
+  openable: boolean;
 }
