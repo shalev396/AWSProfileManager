@@ -23,6 +23,10 @@ export interface Account {
   ssoRegion?: string;
   ssoSessionName?: string;
   expiresAt?: string | null;
+  /** AWS sign-in: CLI login cache present for this profile's session. */
+  signedIn?: boolean;
+  /** Legacy access-key account (read-only). */
+  legacy?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -31,8 +35,6 @@ export interface AccountFormData {
   id?: string;
   profileName: string;
   authType: AuthType;
-  accessKeyId: string;
-  secretAccessKey: string;
   ssoStartUrl?: string;
   ssoAccountId?: string;
   ssoRoleName?: string;
@@ -51,3 +53,5 @@ export interface AwsLoginUrlEvent {
   /** Whether main will open it (allowlisted AWS sign-in host). */
   openable: boolean;
 }
+
+export type { LegacyKeyAccountPayload as LegacyKeyAccount, AwsCliStatusPayload as AwsCliStatus } from "../preload/index";

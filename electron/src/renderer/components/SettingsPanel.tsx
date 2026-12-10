@@ -16,6 +16,9 @@ export interface SettingsPanelProps {
   onOpenDataFolder: () => void;
   onOpenLogFolder: () => void;
   onLaunchAtLoginChange: (enabled: boolean) => void;
+  /** Number of legacy access-key profiles still stored. */
+  legacyKeyCount: number;
+  onOpenLegacy: () => void;
 }
 
 const SettingsPanel: React.FC<SettingsPanelProps> = ({
@@ -26,6 +29,8 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
   onOpenDataFolder,
   onOpenLogFolder,
   onLaunchAtLoginChange,
+  legacyKeyCount,
+  onOpenLegacy,
 }) => {
   return (
     <div style={styles.wrap}>
@@ -35,8 +40,8 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
           <div style={styles.rowBody}>
             <div style={styles.rowTitle}>Local app data</div>
             <p style={styles.rowDesc}>
-              Accounts, logos, and encrypted secrets live here. AWS config paths are
-              updated when you switch profiles.
+              Accounts, logos, and encrypted IAM Identity Center tokens live here. AWS
+              sign-in credentials are kept by the AWS CLI itself (~/.aws/login/cache).
             </p>
             <code style={styles.path} title={appDataDir}>
               {appDataDir}
@@ -47,6 +52,19 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
           </div>
           <button type="button" style={styles.primaryBtn} onClick={onOpenDataFolder}>
             Open folder
+          </button>
+        </li>
+        <li style={styles.row}>
+          <div style={styles.rowBody}>
+            <div style={styles.rowTitle}>Legacy access keys</div>
+            <p style={styles.rowDesc}>
+              {legacyKeyCount > 0
+                ? `${legacyKeyCount} profile${legacyKeyCount === 1 ? "" : "s"} still use long-lived access keys. Convert them to AWS sign-in or remove the keys from this computer.`
+                : "No long-lived access keys are stored by this app. Review the security notice and how to deactivate old keys in AWS."}
+            </p>
+          </div>
+          <button type="button" style={styles.primaryBtn} onClick={onOpenLegacy}>
+            {legacyKeyCount > 0 ? "Review keys" : "Open"}
           </button>
         </li>
         <li style={styles.row}>

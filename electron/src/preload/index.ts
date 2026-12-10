@@ -16,6 +16,16 @@ export type AwsCliStatusPayload =
       minVersion: string;
     };
 
+export interface LegacyKeyAccountPayload {
+  id: string;
+  name: string;
+  profileName: string;
+  region: string;
+  accessKeyIdMasked: string | null;
+  keysOnDisk: boolean;
+  isActive: boolean;
+}
+
 export interface CallerIdentityPayload {
   account: string;
   arn: string;
@@ -117,6 +127,22 @@ export interface ElectronAPI {
       error?: string;
     }>;
   };
+  /** First-run security notice and legacy access-key migration. */
+  security: {
+    getNoticeState: () => Promise<{
+      success: boolean;
+      data?: { acknowledged: boolean; legacyAccounts: LegacyKeyAccountPayload[] };
+      error?: string;
+    }>;
+    ackNotice: () => Promise<Result>;
+    removeLegacyKeys: (
+      accountId: string,
+    ) => Promise<{ success: boolean; data?: { filesChanged: string[] }; error?: string }>;
+    convertLegacy: (
+      accountId: string,
+      region: string,
+    ) => Promise<{ success: boolean; data?: { filesChanged: string[] }; error?: string }>;
+  };
   profiles: {
     listFromAws: () => Promise<{
       success: boolean;
@@ -186,6 +212,14 @@ const api: ElectronAPI = {
   },
   aws: {
     cliStatus: (force) => ipcRenderer.invoke("aws:cliStatus", force === true),
+  },
+  security: {
+    getNoticeState: () => ipcRenderer.invoke("security:getNoticeState"),
+    ackNotice: () => ipcRenderer.invoke("security:ackNotice"),
+    removeLegacyKeys: (accountId) =>
+      ipcRenderer.invoke("security:removeLegacyKeys", accountId),
+    convertLegacy: (accountId, region) =>
+      ipcRenderer.invoke("security:convertLegacy", accountId, region),
   },
   profiles: {
     listFromAws: () => ipcRenderer.invoke("profiles:listFromAws"),

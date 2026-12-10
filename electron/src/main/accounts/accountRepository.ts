@@ -163,6 +163,19 @@ export class AccountRepository {
     this.db.prepare(`UPDATE accounts SET ${fields.join(', ')} WHERE id = ?`).run(...values);
   }
 
+  /**
+   * Legacy migration: turn an access-key row into an AWS sign-in row in place (keeps id, name,
+   * logo). The caller must delete the old secret; the new secret_key is only a placeholder.
+   */
+  convertToLogin(id: string, region: string, newSecretKey: string): void {
+    this.db
+      .prepare(
+        `UPDATE accounts SET auth_type = 'login', region = ?, secret_key = ?, aws_account_id = '',
+           expires_at = NULL, updated_at = ? WHERE id = ? AND auth_type = 'iam'`,
+      )
+      .run(region, newSecretKey, new Date().toISOString(), id);
+  }
+
   deleteAccount(id: string): void {
     this.db.prepare('DELETE FROM accounts WHERE id = ?').run(id);
   }

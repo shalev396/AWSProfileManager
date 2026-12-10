@@ -31,6 +31,10 @@ interface AccountListProps {
   onAdd: () => void;
   onRefresh: () => void;
   onSsoLogin: (accountId: string) => void;
+  /** AWS sign-in: run `aws login` for this account. */
+  onAwsLogin: (accountId: string) => void;
+  /** Open the legacy access-key migration dialog. */
+  onOpenLegacy: () => void;
 }
 
 const purple = {
@@ -50,6 +54,8 @@ const AccountList: React.FC<AccountListProps> = ({
   onAdd,
   onRefresh,
   onSsoLogin,
+  onAwsLogin,
+  onOpenLegacy,
 }) => {
   const [nowTick, setNowTick] = useState(() => Date.now());
   const hasSso = accounts.some((a) => a.authType === "sso");
@@ -151,10 +157,16 @@ const AccountList: React.FC<AccountListProps> = ({
                         style={
                           account.authType === "sso"
                             ? styles.badgeSso
-                            : styles.badgeIam
+                            : account.authType === "login"
+                              ? styles.badgeLogin
+                              : styles.badgeIam
                         }
                       >
-                        {account.authType === "sso" ? "SSO" : "IAM keys"}
+                        {account.authType === "sso"
+                          ? "SSO"
+                          : account.authType === "login"
+                            ? "AWS sign-in"
+                            : "Legacy keys"}
                       </span>
                     </div>
                   </div>
@@ -162,8 +174,27 @@ const AccountList: React.FC<AccountListProps> = ({
 
                 {account.authType === "iam" ? (
                   <div style={styles.iamStrip}>
-                    Uses access keys stored in this app (encrypted) and written
-                    to your AWS credentials file when active.
+                    Uses a long-lived access key, which is no longer supported.
+                    This profile can&apos;t be activated. Convert it to AWS sign-in
+                    or remove the key from this computer.
+                  </div>
+                ) : null}
+
+                {account.authType === "login" ? (
+                  <div
+                    style={{
+                      ...styles.ssoStrip,
+                      ...(account.signedIn ? styles.ssoStripOk : styles.ssoStripBad),
+                    }}
+                  >
+                    <div style={styles.ssoPrimary}>
+                      {account.signedIn ? "Signed in" : "Signed out"}
+                    </div>
+                    <div style={styles.ssoHint}>
+                      {account.signedIn
+                        ? "Short-lived credentials refresh automatically for up to 12 hours."
+                        : "Sign in through your browser to get short-lived credentials."}
+                    </div>
                   </div>
                 ) : null}
 
@@ -185,6 +216,37 @@ const AccountList: React.FC<AccountListProps> = ({
                   </div>
                 ) : null}
 
+                {account.authType === "iam" ? (
+                <div style={styles.actions}>
+                  <button
+                    type="button"
+                    style={styles.btnPrimaryWide}
+                    onClick={onOpenLegacy}
+                  >
+                    Convert or remove key…
+                  </button>
+                  <div style={styles.rowActions}>
+                    <button
+                      type="button"
+                      style={styles.btnDanger}
+                      title="Delete account and remove its key from this computer"
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            `Delete profile "${account.profileName}"?
+
+Its access key is removed from this computer (app database, ~/.aws files and backups). Deactivate the key in the IAM console as well.`,
+                          )
+                        ) {
+                          onDelete(account.id);
+                        }
+                      }}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+                ) : (
                 <div style={styles.actions}>
                   {!isActive ? (
                     <button
@@ -220,6 +282,15 @@ const AccountList: React.FC<AccountListProps> = ({
                       </button>
                     )
                   ) : null}
+                  {account.authType === "login" ? (
+                    <button
+                      type="button"
+                      style={account.signedIn ? styles.btnSsoOutline : styles.btnSsoWide}
+                      onClick={() => { onAwsLogin(account.id); }}
+                    >
+                      {account.signedIn ? "Sign in again" : "Sign in"}
+                    </button>
+                  ) : null}
                   <div style={styles.rowActions}>
                     <button
                       type="button"
@@ -246,6 +317,7 @@ const AccountList: React.FC<AccountListProps> = ({
                     </button>
                   </div>
                 </div>
+                )}
               </div>
             );
           })}
@@ -411,8 +483,16 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 600,
     padding: "4px 8px",
     borderRadius: "999px",
-    background: "#f3f4f6",
-    color: "#4b5563",
+    background: "#fee2e2",
+    color: "#991b1b",
+  },
+  badgeLogin: {
+    fontSize: "11px",
+    fontWeight: 600,
+    padding: "4px 8px",
+    borderRadius: "999px",
+    background: "#ede9fe",
+    color: "#5b21b6",
   },
   badgeSso: {
     fontSize: "11px",
@@ -425,11 +505,11 @@ const styles: Record<string, React.CSSProperties> = {
   iamStrip: {
     fontSize: "12px",
     lineHeight: 1.45,
-    color: "#64748b",
+    color: "#991b1b",
     padding: "10px 12px",
-    background: "#f8fafc",
+    background: "#fef2f2",
     borderRadius: "10px",
-    border: "1px solid #e2e8f0",
+    border: "1px solid #fecaca",
   },
   ssoStrip: {
     padding: "10px 12px",

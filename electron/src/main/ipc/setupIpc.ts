@@ -19,6 +19,7 @@ import { createSenderGuard } from '../security/ipcSender';
 import { isAppRendererUrl } from '../security/rendererLocation';
 import { isAllowedExternalUrl } from '../security/externalUrls';
 import { checkLogoPath, PickedImageRegistry } from '../security/logoPolicy';
+import { getBoolSetting, setBoolSetting, SETTING_SECURITY_NOTICE_V2_ACK } from '../settings/kvSettings';
 
 const guard = createSenderGuard(isAppRendererUrl, (channel, url) => {
   log.warn(`[ipc] blocked "${channel}" from untrusted sender ${url ?? '(no frame)'}`);
@@ -315,7 +316,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
   });
 
   handle('accounts:awsLoginCancel', async (_event, accountId: string) => {
-    getAccountService().cancelAwsSignIn(accountId);
+    await getAccountService().cancelAwsSignIn(accountId);
     return { success: true };
   });
 
@@ -453,6 +454,52 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
       return { success: true, identity };
     } catch (error: unknown) {
       return { success: false, error: (error as Error).message || 'Failed to verify credentials' };
+    }
+  });
+
+  // ---------------------------------------------------------------------------------------------
+  // First-run security notice and legacy access-key migration
+  // ---------------------------------------------------------------------------------------------
+
+  handle('security:getNoticeState', async () => {
+    try {
+      return {
+        success: true,
+        data: {
+          acknowledged: getBoolSetting(SETTING_SECURITY_NOTICE_V2_ACK),
+          legacyAccounts: await getAccountService().listLegacyKeyAccounts(),
+        },
+      };
+    } catch (error: unknown) {
+      return { success: false, error: (error as Error).message };
+    }
+  });
+
+  handle('security:ackNotice', async () => {
+    setBoolSetting(SETTING_SECURITY_NOTICE_V2_ACK, true);
+    return { success: true };
+  });
+
+  handle('security:removeLegacyKeys', async (_event, accountId: string) => {
+    try {
+      const result = await getAccountService().removeLegacyKeys(accountId);
+      trayUpdateCallback?.();
+      notifyRendererStateChanged();
+      return { success: true, data: result };
+    } catch (error: unknown) {
+      return { success: false, error: (error as Error).message };
+    }
+  });
+
+  handle('security:convertLegacy', async (_event, accountId: string, region: unknown) => {
+    try {
+      assertRegion(region);
+      const result = await getAccountService().convertLegacyToLogin(accountId, region);
+      trayUpdateCallback?.();
+      notifyRendererStateChanged();
+      return { success: true, data: result };
+    } catch (error: unknown) {
+      return { success: false, error: (error as Error).message };
     }
   });
 

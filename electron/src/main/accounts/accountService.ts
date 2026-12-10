@@ -62,6 +62,22 @@ export interface UpdateLoginInput {
   logoPath?: string;
 }
 
+export interface LegacyKeyAccount {
+  id: string;
+  name: string;
+  profileName: string;
+  region: string;
+  /** e.g. `AKIA…WXYZ` so the user can find the key in the IAM console; null if unreadable. */
+  accessKeyIdMasked: string | null;
+  /** Whether ~/.aws/credentials or config still holds static keys for this profile. */
+  keysOnDisk: boolean;
+  isActive: boolean;
+}
+
+function maskAccessKeyId(id: string): string {
+  return id.length > 8 ? `${id.slice(0, 4)}…${id.slice(-4)}` : '…';
+}
+
 export interface SwitchResult {
   verified: boolean;
   identity?: CallerIdentity;
@@ -95,12 +111,19 @@ function isUnauthorized(e: unknown): boolean {
   return (e as { name?: string }).name === 'UnauthorizedException';
 }
 
+interface SignInEntry {
+  handle: LoginHandle | null;
+  cancelled: boolean;
+  /** Resolves when awsSignIn has fully finished (including restore/cleanup). */
+  finished: Promise<void>;
+}
+
 /** Refresh OIDC access token this many seconds before its expiry. */
 const SSO_ACCESS_REFRESH_SKEW_MS = 60_000;
 
 export class AccountService {
   /** In-flight `aws login` processes, by account id. */
-  private readonly loginsInFlight = new Map<string, LoginHandle>();
+  private readonly loginsInFlight = new Map<string, SignInEntry>();
 
   private secret() {
     return getSecretService();
@@ -470,36 +493,57 @@ export class AccountService {
     if (this.loginsInFlight.has(id)) {
       throw new Error('Sign-in is already in progress for this profile.');
     }
+    let markFinished: () => void = () => undefined;
+    const entry: SignInEntry = {
+      handle: null,
+      cancelled: false,
+      finished: new Promise<void>((resolve) => {
+        markFinished = resolve;
+      }),
+    };
+    this.loginsInFlight.set(id, entry);
+    try {
+      return await this.runAwsSignIn(row, entry, opts);
+    } finally {
+      this.loginsInFlight.delete(id);
+      markFinished();
+    }
+  }
+
+  private async runAwsSignIn(
+    row: AccountRow,
+    entry: SignInEntry,
+    opts: { remote: boolean; onUrl?: (url: string) => void },
+  ): Promise<{ identity?: CallerIdentity }> {
+    const id = row.id;
     const region = row.region || 'us-east-1';
     const { previousLoginSession } = await awsFiles.prepareLoginProfileConfig(
       row.profileName,
       region,
       row.output || 'json',
     );
-    let handle: LoginHandle;
+    const restorePrevious = async () => {
+      if (previousLoginSession && !(await awsFiles.getLoginSession(row.profileName))) {
+        await awsFiles.setLoginSession(row.profileName, previousLoginSession);
+      }
+    };
     try {
-      handle = await this.cli().login({
+      if (entry.cancelled) {
+        throw new Error('Sign-in cancelled.');
+      }
+      entry.handle = await this.cli().login({
         profile: row.profileName,
         region,
         remote: opts.remote,
         ...(opts.onUrl ? { onUrl: opts.onUrl } : {}),
       });
-    } catch (e) {
-      if (previousLoginSession) {
-        await awsFiles.setLoginSession(row.profileName, previousLoginSession);
+      if (entry.cancelled) {
+        entry.handle.cancel();
       }
-      throw e;
-    }
-    this.loginsInFlight.set(id, handle);
-    try {
-      await handle.done;
+      await entry.handle.done;
     } catch (e) {
-      if (previousLoginSession && !(await awsFiles.getLoginSession(row.profileName))) {
-        await awsFiles.setLoginSession(row.profileName, previousLoginSession);
-      }
+      await restorePrevious();
       throw e;
-    } finally {
-      this.loginsInFlight.delete(id);
     }
 
     const session = await awsFiles.getLoginSession(row.profileName);
@@ -524,21 +568,26 @@ export class AccountService {
 
   /** Remote sign-in: forward the code the user pasted to the waiting `aws login --remote`. */
   submitAwsLoginCode(id: string, code: string): void {
-    const handle = this.loginsInFlight.get(id);
+    const handle = this.loginsInFlight.get(id)?.handle;
     if (!handle) {
       throw new Error('No sign-in is waiting for a code.');
     }
     handle.submitCode(code);
   }
 
-  cancelAwsSignIn(id: string): void {
-    this.loginsInFlight.get(id)?.cancel();
+  /** Stops a running `aws login` and waits until its cleanup has finished. */
+  async cancelAwsSignIn(id: string): Promise<void> {
+    const entry = this.loginsInFlight.get(id);
+    if (!entry) {
+      return;
+    }
+    entry.cancelled = true;
+    entry.handle?.cancel();
+    await entry.finished;
   }
 
-  cancelAllSignIns(): void {
-    for (const h of this.loginsInFlight.values()) {
-      h.cancel();
-    }
+  async cancelAllSignIns(): Promise<void> {
+    await Promise.all([...this.loginsInFlight.keys()].map((id) => this.cancelAwsSignIn(id)));
   }
 
   /** `aws logout --profile P`, then delete the cache file directly in case the CLI is gone. */
@@ -654,7 +703,7 @@ export class AccountService {
       return;
     }
     if (row.authType === 'login') {
-      this.cancelAwsSignIn(id);
+      await this.cancelAwsSignIn(id);
       await this.logoutLoginProfile(row.profileName).catch(() => undefined);
     } else if (row.authType === 'sso' && row.startUrl) {
       await awsFiles.deleteSsoLoginCache(row.startUrl, row.ssoSessionName || `${row.profileName}-session`);
@@ -669,10 +718,97 @@ export class AccountService {
     }
     this.repo().deleteAccount(id);
     this.secret().deleteSecret(sk);
+    this.secret().compact();
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Legacy access-key migration
+  // -------------------------------------------------------------------------------------------
+
+  private readLegacyKeyId(row: AccountRow): string | null {
+    try {
+      const raw = isEncryptionAvailable() ? this.secret().getSecret(row.secretKey) : null;
+      if (!raw) {
+        return null;
+      }
+      const p = JSON.parse(raw) as { accessKeyId?: unknown };
+      return typeof p.accessKeyId === 'string' ? p.accessKeyId : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async listLegacyKeyAccounts(): Promise<LegacyKeyAccount[]> {
+    const active = this.repo().getActiveAccountId();
+    const out: LegacyKeyAccount[] = [];
+    for (const s of this.repo().listAccounts()) {
+      if (s.authType !== 'iam') {
+        continue;
+      }
+      const row = this.repo().getById(s.id);
+      if (!row) {
+        continue;
+      }
+      const keyId = this.readLegacyKeyId(row);
+      out.push({
+        id: row.id,
+        name: row.name,
+        profileName: row.profileName,
+        region: row.region || 'us-east-1',
+        accessKeyIdMasked: keyId ? maskAccessKeyId(keyId) : null,
+        keysOnDisk: await awsFiles.profileHasStaticKeys(row.profileName),
+        isActive: active === row.id,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * "Remove keys from this computer": scrub the keys from ~/.aws/credentials and config (and any
+   * [default] holding the same key id, plus the .bak/.tmp leftovers), delete the encrypted secret
+   * and the account row. The key itself stays valid in AWS until it is deactivated in IAM.
+   */
+  async removeLegacyKeys(id: string): Promise<{ filesChanged: string[] }> {
+    const row = this.repo().getById(id);
+    if (row?.authType !== 'iam') {
+      throw new Error('Legacy access-key account not found');
+    }
+    const filesChanged = await this.scrubLegacyKeys(row);
+    await awsFiles.deleteProfile(row.profileName);
+    await removeStoredLogo(row.profileName);
+    if (this.repo().getActiveAccountId() === id) {
+      this.repo().setActiveAccountId(null);
+    }
+    this.repo().deleteAccount(id);
+    this.secret().deleteSecret(row.secretKey);
+    this.secret().compact();
+    return { filesChanged };
+  }
+
+  /**
+   * "Convert to AWS sign-in": removes the keys exactly like removeLegacyKeys, then turns the same
+   * row (same profile name, display name and logo) into a `login` account. The caller then runs
+   * awsSignIn for it.
+   */
+  async convertLegacyToLogin(id: string, region: string): Promise<{ filesChanged: string[] }> {
+    assertRegion(region);
+    const row = this.repo().getById(id);
+    if (row?.authType !== 'iam') {
+      throw new Error('Legacy access-key account not found');
+    }
+    const filesChanged = await this.scrubLegacyKeys(row);
+    this.repo().convertToLogin(id, region, `login:${randomUUID()}`);
+    this.secret().deleteSecret(row.secretKey);
+    this.secret().compact();
+    if (this.repo().getActiveAccountId() === id) {
+      this.repo().setActiveAccountId(null);
+    }
+    await awsFiles.upsertLoginProfileConfig(row.profileName, region, row.output || 'json');
+    return { filesChanged };
   }
 
   /** Removes a legacy account's access keys from the AWS files (and their .bak copies). */
-  private async scrubLegacyKeys(row: AccountRow): Promise<void> {
+  private async scrubLegacyKeys(row: AccountRow): Promise<string[]> {
     let accessKeyId: string | null = null;
     let secretAccessKey: string | null = null;
     try {
@@ -685,7 +821,7 @@ export class AccountService {
     } catch {
       /* fall back to scrubbing by profile name */
     }
-    await awsFiles.scrubAccessKeyFromAwsFiles({ profileName: row.profileName, accessKeyId, secretAccessKey });
+    return awsFiles.scrubAccessKeyFromAwsFiles({ profileName: row.profileName, accessKeyId, secretAccessKey });
   }
 
   async switchAccount(id: string): Promise<SwitchResult> {
