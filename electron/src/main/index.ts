@@ -144,6 +144,7 @@ async function updateTray(): Promise<void> {
     profileName: s.profileName,
     displayName: s.name,
     authType: s.authType,
+    ...(s.signedIn !== undefined ? { signedIn: s.signedIn } : {}),
     ...(s.logoPath !== undefined && s.logoPath !== null && s.logoPath !== ''
       ? { logoPath: s.logoPath }
       : {}),

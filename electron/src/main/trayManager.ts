@@ -8,6 +8,8 @@ export interface TrayAccount {
   displayName: string;
   logoPath?: string;
   authType: AuthType;
+  /** AWS sign-in accounts: whether the CLI login cache exists. */
+  signedIn?: boolean;
 }
 
 export class TrayManager {
@@ -64,8 +66,14 @@ export class TrayManager {
       accounts.forEach((account) => {
         const isActive = account.id === activeAccountId;
         const displayName = account.displayName || account.profileName;
+        if (account.authType === 'iam') {
+          // Legacy access-key profiles can no longer be activated.
+          menuItems.push({ label: `${displayName} (legacy keys, disabled)`, enabled: false });
+          return;
+        }
+        const suffix = account.authType === 'login' && account.signedIn === false ? ' (signed out)' : '';
         menuItems.push({
-          label: `${isActive ? '✓ ' : ''}${displayName}`,
+          label: `${isActive ? '✓ ' : ''}${displayName}${suffix}`,
           type: 'normal',
           click: () => {
             if (!isActive) {
