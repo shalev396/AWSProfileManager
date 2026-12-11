@@ -16,42 +16,71 @@ If you host your own build, use your downloads URL (e.g. `https://your-domain.co
 
 ## Project structure
 
-- **`electron/`** — Desktop app (Electron + React). Run locally or build installers here.
+- **`app/`** — Desktop app ([Tauri 2](https://tauri.app)): React UI in `app/src`, Rust backend in `app/src-tauri`.
 - **`web/`** — Static website with download links.
 - **`aws/`** — Infrastructure (for deploy; optional).
 
-## Development
+## Development (Tauri)
 
-**Prerequisites:** Node.js 20+ ([download](https://nodejs.org/)). To use AWS sign-in profiles you also need AWS CLI v2 2.32.0 or newer (see [Keyless sign-in](#keyless-sign-in-no-long-lived-access-keys)).
+**Prerequisites:** Node.js 20+, a stable Rust toolchain (`rustup`), and the [Tauri system dependencies](https://tauri.app/start/prerequisites/) for your OS. To use AWS sign-in profiles you also need AWS CLI v2 2.32.0 or newer (see [Keyless sign-in](#keyless-sign-in-no-long-lived-access-keys)).
 
 ### Run the desktop app locally
 
 ```bash
-cd electron
+cd app
 npm install
-npm run dev
+npm run tauri dev      # or: cargo tauri dev
 ```
 
 The app appears in the system tray. Use the tray icon → **Manage Accounts…** to add or edit profiles.
 
-### Build installers (optional)
+**Developing on Windows through WSL** (no Rust toolchain on Windows needed): work in a WSL distro with WSLg, install the Linux dependencies there (Arch: `webkit2gtk-4.1 gtk3 libayatana-appindicator librsvg openssl gnome-keyring libsecret`; Ubuntu: `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev`) and run `npm run tauri dev` inside WSL; the window opens through WSLg. To keep test runs away from your real data, development builds honour `APM_DEV_USER_DATA=/some/dir` (app database, logos, preferences), and the AWS files follow `HOME`, `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE` and `AWS_LOGIN_CACHE_DIRECTORY`. IAM Identity Center tokens need a Secret Service keyring (e.g. `gnome-keyring-daemon` inside `dbus-run-session`).
+
+### Checks
 
 ```bash
-cd electron
-npm run package:mac    # macOS
-npm run package:win    # Windows
-npm run package:linux # Linux
+cd app
+npm run typecheck && npm run lint && npm test          # frontend
+cd src-tauri
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
-Built files are in `electron/dist/`.
+The Rust tests (INI writer, key stripping, `.bak` scrubbing, CLI version compare and argument builder, re-auth estimate, database migrations, SSO signing, account service) use temporary directories and a fake process runner; they never touch your real AWS files and do not need the AWS CLI or network.
+
+### Build installers
+
+```bash
+cd app
+npm run tauri build    # Linux: AppImage + deb in src-tauri/target/release/bundle/
+```
+
+Windows (NSIS `.exe`) and macOS (universal `.dmg`) builds come from CI: run the **Build Tauri App** workflow (`.github/workflows/build-tauri.yml`, manual or on pushes to `feat/tauri`) and download the artifacts. macOS signing and notarization use the same secrets as the Electron workflow (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`); without them the macOS build is unsigned.
+
+### Size and memory compared with the Electron build
+
+SIZE_TABLE_PLACEHOLDER
+
+### Updater signing key
+
+Tauri's updater refuses any update that is not signed with the key whose public half is built into the app. It is **off** until a key is configured:
+
+1. `cd app && npx tauri signer generate -w ~/.tauri/aws-profile-manager.key` (keep the private key and its password offline / in a secret store).
+2. Put the printed public key in `app/src-tauri/tauri.conf.json` → `plugins.updater.pubkey` (replacing `REPLACE_WITH_MINISIGN_PUBLIC_KEY`).
+3. Add the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, set `bundle.createUpdaterArtifacts` to `true`, and publish the generated `latest.json` with each release (the endpoint is `releases/latest/download/latest.json`).
+
+### Data migration from the Electron version
+
+The Tauri app opens the same data directory as the Electron app (`AWS Profile Manager` under the OS config directory: `%APPDATA%`, `~/Library/Application Support`, `~/.config`), so profiles, display names, logos, the active profile and settings carry over. Two things change:
+
+- **Sign in again.** IAM Identity Center tokens were encrypted with Electron `safeStorage`, which only Electron can decrypt. The Tauri app treats them as missing: SSO profiles show as signed out until you use **SSO Login** once. AWS sign-in profiles keep working, because their credentials live in the AWS CLI's own cache.
+- **Legacy access-key profiles** cannot be decrypted either. They can only be **removed** or **converted to AWS sign-in** (the key is scrubbed from `~/.aws/credentials`, `~/.aws/config` and their `.bak` copies, found there by profile name and key ID). Deactivate the key in IAM afterwards, as described below.
 
 ## Using the app
 
 ### Windows
 
 - App runs in the **system tray** (bottom right). Click the icon → **Manage Accounts…** to open.
-- The **menu bar** (File, Edit, Help) stays visible under the title bar—no need to press Alt.
-- The window uses the **standard Windows title bar** (minimize / maximize / close) so controls and the menu stay aligned like other desktop apps.
+- The window uses the **standard Windows title bar** (minimize / maximize / close); there is no menu bar.
 - Credentials: `%USERPROFILE%\.aws\`
 
 ### macOS
@@ -63,7 +92,7 @@ Built files are in `electron/dist/`.
 ### Linux
 
 - Uses the system tray if supported.
-- **App data** lives under Electron’s **userData** directory (see **Data** below); a desktop keyring (e.g. libsecret) is recommended so the app can encrypt IAM Identity Center tokens.
+- **App data** lives in `~/.config/AWS Profile Manager` (see **Data** below); a Secret Service keyring (e.g. GNOME Keyring / KWallet via libsecret) is required for IAM Identity Center profiles.
 - AWS files: `~/.aws/credentials` and `~/.aws/config`
 - If your distribution requires it, mark the AppImage as executable in your file manager before running it.
 
@@ -74,7 +103,7 @@ The app follows AWS security best practice: **it does not accept or store long-l
 | Method | How it works | What is stored on disk |
 | --- | --- | --- |
 | **AWS sign-in** (`aws login`) | The app runs `aws login --profile <name> --region <region>`. Your browser opens, you sign in to the AWS Management Console as usual and approve access for the CLI. Optional **remote mode** (`--remote`) shows a URL to open on any device and asks you to paste the authorization code back. | `~/.aws/config`: `[profile <name>]` with `login_session = arn:aws:iam::<account>:user/<name>` and `region`. The AWS CLI keeps the short-lived credentials and refresh token in its own cache, `~/.aws/login/cache` (`%USERPROFILE%\.aws\login\cache` on Windows). The app stores **no** AWS secret for this type. |
-| **IAM Identity Center (SSO)** | Device-authorization flow: the app shows a code, your browser opens to IAM Identity Center, you confirm. | `~/.aws/config` (`sso_session`, account, role) and `~/.aws/sso/cache/<sha1>.json`. The app also keeps the OIDC tokens encrypted with the OS keychain (Electron `safeStorage`). |
+| **IAM Identity Center (SSO)** | Device-authorization flow: the app shows a code, your browser opens to IAM Identity Center, you confirm. | `~/.aws/config` (`sso_session`, account, role) and `~/.aws/sso/cache/<sha1>.json`. The app also keeps the OIDC tokens in its database, encrypted (XChaCha20-Poly1305) with a key held in the OS keychain (Windows Credential Manager, macOS Keychain, Secret Service). |
 
 AWS sign-in credentials last **15 minutes** and are refreshed automatically until the sign-in session ends: **12 hours by default**, or whatever is set on your IAM user or role (1 hour to 90 days). After that, sign in again.
 
@@ -154,25 +183,23 @@ The main goal: **if this computer is compromised while you are signed out, nothi
 
 - **Signed out:** there are no AWS credentials on disk. The app never writes access keys; `aws logout` removes the login cache; SSO sign-out deletes the app's encrypted tokens and the SSO cache file. What remains is metadata: profile names, regions, the `login_session` ARN (it names the IAM principal but is not a credential), SSO start URLs, account IDs and role names.
 - **Signed in:** the honest limit. The AWS CLI's login cache holds short-lived credentials plus a **refresh token** (and the key it is bound to) in a file protected only by file permissions. Anyone who copies that file, or malware running as your user, can obtain fresh credentials until the session ends (**12 hours by default**; longer if your IAM user or role allows it, so keep it short). The same applies to the IAM Identity Center cache for the lifetime your administrator configured. Signing out (or quitting with *Sign out when the app quits* enabled) ends this window. Keyless sign-in limits how long a stolen credential works; it does not protect a machine that is compromised while you are signed in.
-- **App data:** IAM Identity Center tokens are encrypted with the OS keychain (`safeStorage`). The SQLite database uses `secure_delete`, and the WAL is truncated after secrets are deleted.
-- **App hardening:** strict Content-Security-Policy, sandboxed renderer with context isolation, no navigation or new windows (only allowlisted AWS / project links open in your browser), every IPC call checked to come from the app's own page, logo files limited to images you pick in the file dialog, and the AWS CLI always started with an argument list (never through a shell) after validating profile names and regions.
-- **Updates:** Windows and Linux builds are **not code-signed**. Auto-updates come from this repository's GitHub releases over HTTPS and are checked against the SHA-512 in the release metadata, but there is no publisher signature check on Windows. Anyone able to publish a release here could ship a malicious update. See *Security notes / future work*.
+- **App data:** IAM Identity Center tokens are encrypted with a key kept in the OS keychain. The SQLite database uses `secure_delete`, and the WAL is truncated after secrets are deleted.
+- **App hardening:** strict Content-Security-Policy (no remote scripts, `connect-src` limited to the Tauri IPC), a capability file that grants the webview exactly the app's own commands and event listening (no filesystem, shell or HTTP plugins exposed to JavaScript), no navigation away from the bundled UI (only allowlisted AWS / project links open in your browser), logo files limited to images you pick in the native file dialog, and the AWS CLI always started with an argument list (never through a shell) after validating profile names and regions.
+- **Updates:** Windows and Linux builds are **not code-signed**. The Tauri updater verifies a minisign signature on every update against the public key built into the app, and stays disabled until that key is configured (see *Updater signing key*).
 
 ### Start at login
 
-- On **first run of the installed app** (not `npm run dev`), you are asked whether to start the app when you sign in to the computer. The app registers with the OS to start **hidden** (tray only) where supported.
-- Change anytime: **Settings → Open at login**. In **development** (`npm run dev`), the choice is saved to `app-preferences.json` but only the **packaged** installer's executable is registered with the OS for startup.
+- On **first run of the installed app** (not `tauri dev`), you are asked whether to start the app when you sign in to the computer. The app registers with the OS to start **hidden** (`--hidden`, tray only).
+- Change anytime: **Settings → Open at login**. In **development**, the choice is saved to `app-preferences.json` but the dev binary is never registered with the OS.
 
 ## Data
 
-- **App data** (accounts, logos, SQLite DB): Electron `app.getPath('userData')`, shown in **Settings → Local app data**. `app-data.sqlite` holds account metadata and, for IAM Identity Center only, OS-encrypted token blobs (Electron `safeStorage`). Logos are under `logos/`. `app-preferences.json` stores UI preferences.
+- **App data** (accounts, logos, SQLite DB): `AWS Profile Manager` under the OS config directory (the same place the Electron version used), shown in **Settings → Local app data**. `app-data.sqlite` holds account metadata and, for IAM Identity Center only, encrypted token blobs. Logos are under `logos/`. `app-preferences.json` stores UI preferences. Logs are in the OS log directory (**Settings → Application logs**).
 - **AWS files:** the app writes profile settings to `~/.aws/config` (with a `.bak` of the previous version) and only ever *removes* sections from `~/.aws/credentials`. It never writes `aws_access_key_id`, `aws_secret_access_key` or `aws_session_token`; the file writer refuses to.
-- **Tests:** `cd electron && npm test` (Node's test runner via `tsx`). The tests use a temporary home directory and a fake process runner, so they never touch your real AWS files or need the AWS CLI.
 
 ## Security notes / future work
 
-- **Signed update manifests.** Because the Windows and Linux builds are unsigned, a stronger update chain is worth adding: CI signs each release manifest (version, file names, SHA-512 hashes) with an **Ed25519** key kept offline or in a hardware-backed secret store, the app ships the public key, and the updater verifies the signature and the downloaded file's hash **before** installing (refusing unsigned or mismatched updates). This is not implemented yet; buying Authenticode / Linux signing certificates is the other half.
-- **Tauri port.** A port to [Tauri](https://tauri.app) would shrink the attack surface (system webview instead of a bundled Chromium, Rust backend with an explicit command allowlist) and its updater **requires** signature verification of every update out of the box.
+- **Code signing for Windows and Linux.** Update integrity is covered by the updater signature once the key is set; Authenticode signing would additionally remove SmartScreen / Smart App Control warnings on Windows.
 - **Real-device check of `aws login`.** The automated tests replace the AWS CLI with a fake runner. Sign-in, remote mode, sign-out and `[default]` switching should be checked by hand with AWS CLI 2.32+ before a release.
 
 ## Support

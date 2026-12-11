@@ -1,6 +1,6 @@
 # macOS signing & notarization
 
-All macOS signing and notarization runs in GitHub Actions (`.github/workflows/build-electron.yml`, macOS job). No local Mac is required to renew credentials or ship a release.
+All macOS signing and notarization runs in GitHub Actions (`.github/workflows/build-electron.yml`, macOS job; the Tauri test build in `.github/workflows/build-tauri.yml` imports the same certificate the same way and notarizes through `tauri-action` with `APPLE_ID` / `APPLE_APP_SPECIFIC_PASSWORD` / `APPLE_TEAM_ID`). No local Mac is required to renew credentials or ship a release.
 
 ## What expires
 
