@@ -10,6 +10,7 @@
     "build": "tsc -b && electron-vite build",
     "typecheck": "tsc -b",
     "lint": "eslint . --max-warnings 0",
+    "test": "node --import tsx --test \"test/**/*.test.ts\"",
     "preview": "electron-vite preview",
     "start": "electron-vite preview",
     "package:mac": "npm run build && electron-builder --mac",
@@ -53,6 +54,7 @@
     "globals": "^16.5.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
+    "tsx": "^4.23.15",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.46.4",
     "vite": "^7.3.7"

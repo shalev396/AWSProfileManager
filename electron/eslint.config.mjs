@@ -53,6 +53,7 @@ export default tseslint.config(
       'eslint.config.mjs',
       'electron-builder.cjs',
       'src/main/**',
+      'test/**',
     ],
   },
   {
