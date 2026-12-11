@@ -24,8 +24,8 @@ pub const SETTING_SECURITY_NOTICE_DONT_SHOW: &str = "security_notice_dont_show_v
 const LEGACY_NOTICE_SETTINGS: [&str; 2] = ["security_notice_v2_ack", "security_notice_dont_show"];
 /// "Sign out of all profiles when the app quits" (off by default).
 pub const SETTING_SIGN_OUT_ON_QUIT: &str = "sign_out_on_quit";
-/// The one-time Microsoft Store link was shown and answered.
-pub const SETTING_STORE_LINK_OFFERED: &str = "store_link_offered";
+/// "Don't show again" on the switch-to-the-Microsoft-Store recommendation.
+pub const SETTING_STORE_RECOMMENDATION_DISMISSED: &str = "store_recommendation_dismissed";
 
 fn accounts_table_sql(table: &str) -> String {
     format!(

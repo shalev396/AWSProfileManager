@@ -183,11 +183,16 @@ export const api = {
       ),
     /** Also answers the first-run question. */
     setLaunchAtLogin: (enabled: boolean) => invoke<Result>("app_set_launch_at_login", { enabled }),
-    /** `store`: Microsoft Store build (the Store updates it). `storeLink`: offer the Store page once. */
+    /**
+     * `store`: Microsoft Store build (the Store updates it). `storeRecommendation`: show the
+     * switch-to-the-Store recommendation (Windows build from GitHub, product id configured).
+     */
     getAppVersion: () =>
-      invoke<{ version: string; store: boolean; storeLink: boolean }>("app_get_app_version"),
-    /** Answers the one-time Store link (opens the Store page when `open`). */
-    answerStoreLink: (open: boolean) => invoke<{ success: boolean }>("app_store_link", { open }),
+      invoke<{ version: string; store: boolean; storeRecommendation: boolean }>(
+        "app_get_app_version",
+      ),
+    storeRecommendation: (action: "openStore" | "openInstalledApps" | "dontShowAgain") =>
+      invoke<Result>("app_store_recommendation", { action }),
     getAppIconDataUrl: () => invoke<string | null>("app_get_app_icon_data_url"),
     /** A signed update was found; `installUpdate` downloads it, installs it and restarts. */
     onUpdateAvailable: (callback: (payload: { version: string }) => void) =>

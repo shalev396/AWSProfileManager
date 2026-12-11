@@ -36,11 +36,11 @@ const COMMANDS: &[&str] = &[
     "app_get_app_icon_data_url",
     "app_open_external",
     "app_install_update",
-    "app_store_link",
+    "app_store_recommendation",
 ];
 
 fn main() {
-    // Microsoft Store product id for the one-time "Also in the Microsoft Store" link (commands.rs).
+    // Microsoft Store product id for the switch-to-the-Store recommendation (commands.rs).
     println!("cargo:rerun-if-env-changed=APM_MS_STORE_PRODUCT_ID");
     tauri_build::try_build(
         tauri_build::Attributes::new()

@@ -17,6 +17,7 @@ import { accountClient } from "./services/accountClient";
 import { api } from "./services/api";
 import { ConfirmHost } from "./components/ConfirmDialog";
 import { confirmAction } from "./services/confirm";
+import StoreRecommendation from "./components/StoreRecommendation";
 
 function parseAccounts(raw: unknown): Account[] {
   if (!Array.isArray(raw)) {return [];}
@@ -78,7 +79,7 @@ const App: React.FC = () => {
   const [updating, setUpdating] = useState(false);
   /** Microsoft Store build: no self-update banner. */
   const [storeBuild, setStoreBuild] = useState(false);
-  const [storeLinkOffer, setStoreLinkOffer] = useState(false);
+  const [storeRecommendation, setStoreRecommendation] = useState(false);
   const [mainTab, setMainTab] = useState<MainTab>("profiles");
   const [signOutOnQuit, setSignOutOnQuit] = useState(false);
   const [noticeDontShow, setNoticeDontShow] = useState(false);
@@ -137,7 +138,7 @@ const App: React.FC = () => {
       setLaunchPromptPending(launch.promptPending);
       setAppVersion(ver.version);
       setStoreBuild(ver.store);
-      setStoreLinkOffer(ver.storeLink);
+      setStoreRecommendation(ver.storeRecommendation);
       setAppIconDataUrl(icon);
     } catch (error) {
       console.error("Error loading data:", error);
@@ -546,34 +547,8 @@ const App: React.FC = () => {
                 </div>
               </div>
             )}
-            {storeLinkOffer && (
-              <div style={styles.switchBannerOk}>
-                <div style={styles.switchBannerBody}>
-                  <span>AWS Profile Manager is also available in the Microsoft Store.</span>
-                  <button
-                    type="button"
-                    style={styles.switchBannerCta}
-                    onClick={() => {
-                      setStoreLinkOffer(false);
-                      void api.app.answerStoreLink(true);
-                    }}
-                  >
-                    Open the Store
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  style={styles.ssoBannerDismiss}
-                  onClick={() => {
-                    setStoreLinkOffer(false);
-                    void api.app.answerStoreLink(false);
-                  }}
-                  aria-label="Dismiss"
-                  title="Dismiss"
-                >
-                  ×
-                </button>
-              </div>
+            {storeRecommendation && (
+              <StoreRecommendation onClose={() => { setStoreRecommendation(false); }} />
             )}
             {updateVersion && !storeBuild && (
               <div style={styles.switchBannerOk}>

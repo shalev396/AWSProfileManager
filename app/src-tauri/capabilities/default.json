@@ -41,6 +41,6 @@
     "allow-app-get-app-icon-data-url",
     "allow-app-open-external",
     "allow-app-install-update",
-    "allow-app-store-link"
+    "allow-app-store-recommendation"
   ]
 }

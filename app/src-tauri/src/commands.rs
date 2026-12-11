@@ -635,8 +635,9 @@ fn store_page_url(product_id: &str) -> Option<String> {
         .then(|| format!("ms-windows-store://pdp/?productid={id}"))
 }
 
-/// The one-time "Also available in the Microsoft Store" link, offered only by the Windows build
-/// from GitHub (the 1.x update path) once a product id is configured.
+/// Store page for the "switch to the Microsoft Store build" recommendation. Only the Windows
+/// build installed from GitHub (NSIS, also the 1.x update path) shows it, and only once a product
+/// id is configured: never the Store build, macOS or Linux.
 fn store_link() -> Option<String> {
     if cfg!(feature = "store") || !cfg!(windows) {
         return None;
@@ -644,31 +645,50 @@ fn store_link() -> Option<String> {
     STORE_PRODUCT_ID.and_then(store_page_url)
 }
 
+/// Windows Settings → Apps → Installed apps, where the user uninstalls the GitHub build.
+const INSTALLED_APPS_URL: &str = "ms-settings:appsfeatures";
+
 #[tauri::command]
 pub fn app_get_app_version(app: AppHandle, state: State<'_, AppState>) -> Value {
-    let store_link_offered = state
+    let dismissed = state
         .svc
-        .db(|c| Ok(db::get_bool_setting(c, db::SETTING_STORE_LINK_OFFERED)))
+        .db(|c| {
+            Ok(db::get_bool_setting(
+                c,
+                db::SETTING_STORE_RECOMMENDATION_DISMISSED,
+            ))
+        })
         .unwrap_or(true);
     json!({
         "version": app.package_info().version.to_string(),
         "store": cfg!(feature = "store"),
-        "storeLink": store_link().is_some() && !store_link_offered,
+        "storeRecommendation": store_link().is_some() && !dismissed,
     })
 }
 
-/// Answers the Store link: opens the Store page when `open`; never offered again either way.
+/// The Store recommendation's buttons: `openStore`, `openInstalledApps` or `dontShowAgain`.
+/// "Remind me later" needs no call: the recommendation shows again on the next launch.
 #[tauri::command]
-pub fn app_store_link(app: AppHandle, state: State<'_, AppState>, open: bool) -> Value {
-    let _ = state
-        .svc
-        .db(|c| db::set_bool_setting(c, db::SETTING_STORE_LINK_OFFERED, true));
-    match store_link() {
-        Some(url) if open => {
-            json!({ "success": app.opener().open_url(&url, None::<&str>).is_ok() })
+pub fn app_store_recommendation(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    action: String,
+) -> Value {
+    let Some(store_url) = store_link() else {
+        return fail("The Microsoft Store build is not available here.");
+    };
+    let url = match action.as_str() {
+        "openStore" => store_url,
+        "openInstalledApps" => INSTALLED_APPS_URL.to_string(),
+        "dontShowAgain" => {
+            return state
+                .svc
+                .db(|c| db::set_bool_setting(c, db::SETTING_STORE_RECOMMENDATION_DISMISSED, true))
+                .map_or_else(fail, |()| ok());
         }
-        _ => ok(),
-    }
+        _ => return fail("Unknown action"),
+    };
+    json!({ "success": app.opener().open_url(&url, None::<&str>).is_ok() })
 }
 
 #[tauri::command]

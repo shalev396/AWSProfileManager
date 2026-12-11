@@ -335,7 +335,7 @@ pub fn run() {
             commands::app_get_app_icon_data_url,
             commands::app_open_external,
             commands::app_install_update,
-            commands::app_store_link,
+            commands::app_store_recommendation,
         ])
         .build(tauri::generate_context!())
         .expect("error while building the app");
