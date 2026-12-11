@@ -10,7 +10,8 @@
 ;      removes its own shortcuts, which have the same names as ours; that is why this runs
 ;      before ours are created and not after.
 ; POSTINSTALL:
-;   4. leave a marker so the app turns start-at-login back on (with its own entry);
+;   4. if 1.x started at login, register this version the same way right away (an update from
+;      1.x may finish without starting the app), and leave a marker so the app records it;
 ;   5. when started by the 1.x auto-updater (electron-updater passes --updated, plus /S and
 ;      --force-run depending on how it installs), start the app again like electron-builder's
 ;      installer does.
@@ -112,6 +113,9 @@ Var ApmRc
 
 !macro NSIS_HOOK_POSTINSTALL
   ${If} $ApmHadElectronAutostart = 1
+    ; The value tauri-plugin-autostart writes (auto-launch: HKCU Run, named after the product,
+    ; quoted exe path plus the --hidden argument from src/lib.rs).
+    WriteRegStr HKCU "${APM_RUN_KEY}" "${PRODUCTNAME}" '"$INSTDIR\${MAINBINARYNAME}.exe" --hidden'
     ; Read by the app on start (ENABLE_AUTOSTART_MARKER in src/lib.rs): app data dir is
     ; %APPDATA%\<bundle identifier>.
     CreateDirectory "$APPDATA\${BUNDLEID}"
