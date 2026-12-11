@@ -24,6 +24,7 @@ import {
   migrateSecurityNoticeSetting,
   SETTING_SIGN_OUT_ON_QUIT,
 } from './settings/kvSettings';
+import { getReauthStatus } from '../shared/reauth';
 
 let mainWindow: BrowserWindow | null = null;
 let trayManager: TrayManager | null = null;
@@ -144,12 +145,27 @@ async function updateTray(): Promise<void> {
   const summaries = await svc.listSummaries();
   const activeAccountId = svc.getActiveAccountId();
 
+  const now = Date.now();
+  const reauthTextFor = (s: AccountSummary): string | undefined => {
+    if (s.authType === 'iam' || (s.authType === 'login' && !s.signedIn)) {
+      return s.authType === 'login' ? 'Signed out – open the app to sign in' : undefined;
+    }
+    const exp = s.authType === 'login' ? s.sessionExpiresAt : s.expiresAt;
+    const st = getReauthStatus(exp, now, { estimated: s.sessionExpiryEstimated === true });
+    if (st.state === 'unknown') {
+      return undefined;
+    }
+    return st.state === 'expired'
+      ? 'Signed out – open the app to sign in'
+      : `${st.state === 'warn' ? '⚠ ' : ''}Re-authenticate in ${st.countdown}`;
+  };
   const accountsForTray: TrayAccount[] = summaries.map((s: AccountSummary) => ({
     id: s.id,
     profileName: s.profileName,
     displayName: s.name,
     authType: s.authType,
     ...(s.signedIn !== undefined ? { signedIn: s.signedIn } : {}),
+    ...(reauthTextFor(s) !== undefined ? { reauthText: reauthTextFor(s) } : {}),
     ...(s.logoPath !== undefined && s.logoPath !== null && s.logoPath !== ''
       ? { logoPath: s.logoPath }
       : {}),
@@ -233,6 +249,10 @@ if (!gotSingleInstanceLock) {
       trayManager.createTray();
 
       await updateTray();
+      // Keeps the "re-authenticate in …" countdown in the tray menu current.
+      setInterval(() => {
+        void updateTray().catch(() => undefined);
+      }, 60_000);
 
       createWindow(appIcon);
       setupIpcHandlers(mainWindow);

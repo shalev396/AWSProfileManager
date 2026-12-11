@@ -13,6 +13,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { createHash } from 'crypto';
 import * as ini from 'ini';
+import { estimateLoginSession, type LoginSessionEstimate } from './aws/loginSession';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type IniData = Record<string, any>;
@@ -25,20 +26,32 @@ export interface AwsPaths {
   dir: string;
 }
 
-export function getAwsPaths(): AwsPaths {
-  const homeDir = os.homedir();
-  const awsDir = path.join(homeDir, '.aws');
+function expandHome(p: string): string {
+  return p === '~' || p.startsWith('~/') || p.startsWith('~\\') ? path.join(os.homedir(), p.slice(1)) : p;
+}
+
+/**
+ * AWS file locations. Honours AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE like the AWS CLI
+ * does, so the app and the CLI always read the same files. `dir` stays `~/.aws` (the SSO token
+ * cache is always `~/.aws/sso/cache`).
+ */
+export function getAwsPaths(env: NodeJS.ProcessEnv = process.env): AwsPaths {
+  const awsDir = path.join(os.homedir(), '.aws');
   return {
     dir: awsDir,
-    credentials: path.join(awsDir, 'credentials'),
-    config: path.join(awsDir, 'config'),
+    credentials: env.AWS_SHARED_CREDENTIALS_FILE
+      ? expandHome(env.AWS_SHARED_CREDENTIALS_FILE)
+      : path.join(awsDir, 'credentials'),
+    config: env.AWS_CONFIG_FILE ? expandHome(env.AWS_CONFIG_FILE) : path.join(awsDir, 'config'),
   };
 }
 
 export async function ensureAwsDir(): Promise<void> {
-  const { dir } = getAwsPaths();
+  const { dir, config, credentials } = getAwsPaths();
   try {
-    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+    for (const d of new Set([dir, path.dirname(config), path.dirname(credentials)])) {
+      await fs.mkdir(d, { recursive: true, mode: 0o700 });
+    }
   } catch (error) {
     console.error('Error creating AWS directory:', error);
   }
@@ -448,6 +461,38 @@ export async function loginCacheExists(loginSession: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * Reads the `aws login` cache file for a session and estimates when the session ends
+ * (see loginSession.ts for what the CLI stores). `exists` is false when signed out.
+ * Never returns any token values.
+ */
+export async function readLoginSessionInfo(
+  loginSession: string,
+  env: NodeJS.ProcessEnv = process.env,
+  nowMs: number = Date.now(),
+): Promise<{ exists: boolean; estimate: LoginSessionEstimate | null }> {
+  const file = getLoginCacheFilePath(loginSession, env);
+  let st;
+  try {
+    st = await fs.stat(file);
+  } catch {
+    return { exists: false, estimate: null };
+  }
+  if (!st.isFile()) {
+    return { exists: false, estimate: null };
+  }
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(await fs.readFile(file, 'utf-8'));
+  } catch {
+    parsed = null;
+  }
+  return {
+    exists: true,
+    estimate: estimateLoginSession(parsed, { birthtimeMs: st.birthtimeMs, mtimeMs: st.mtimeMs }, nowMs),
+  };
 }
 
 /** Fallback for `aws logout` (e.g. CLI uninstalled): delete the cached tokens directly. */

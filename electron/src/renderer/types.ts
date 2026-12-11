@@ -25,6 +25,11 @@ export interface Account {
   expiresAt?: string | null;
   /** AWS sign-in: CLI login cache present for this profile's session. */
   signedIn?: boolean;
+  /** When a browser sign-in is needed again (AWS sign-in: estimated). */
+  sessionExpiresAt?: string | null;
+  /** True when sessionExpiresAt is an estimate. */
+  sessionExpiryEstimated?: boolean;
+  sessionExpirySource?: string;
   /** Legacy access-key account (read-only). */
   legacy?: boolean;
   createdAt: string;

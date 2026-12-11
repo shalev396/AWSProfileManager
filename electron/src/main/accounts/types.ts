@@ -59,8 +59,20 @@ export interface AccountSummary {
   ssoSessionName?: string;
   expiresAt?: string | null;
   logoPath?: string;
-  /** AWS sign-in: whether the CLI login cache for this profile's session exists. */
+  /**
+   * AWS sign-in: whether the CLI login cache for this profile's session exists and the session
+   * has not (by estimate) run out.
+   */
   signedIn?: boolean;
+  /**
+   * When the user has to sign in again in the browser. AWS sign-in: estimated from the last
+   * browser sign-in + 12 h (see aws/loginSession.ts). IAM Identity Center: `expiresAt`.
+   */
+  sessionExpiresAt?: string | null;
+  /** True when sessionExpiresAt is an estimate (always the case for AWS sign-in). */
+  sessionExpiryEstimated?: boolean;
+  /** Where the AWS sign-in time came from: 'id-token' | 'file-created' | 'file-modified'. */
+  sessionExpirySource?: string;
   /** Legacy access-key account (read-only, cannot be activated). */
   legacy?: boolean;
   createdAt: string;

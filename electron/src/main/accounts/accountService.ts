@@ -160,7 +160,7 @@ export class AccountService {
         continue;
       }
       if (summary.authType === 'login') {
-        out.push({ ...summary, signedIn: await this.isLoginSignedIn(summary.profileName) });
+        out.push({ ...summary, ...(await this.getLoginSessionStatus(summary.profileName)) });
         continue;
       }
       const row = this.repo().getById(summary.id);
@@ -181,6 +181,32 @@ export class AccountService {
       out.push(summary);
     }
     return out;
+  }
+
+  /**
+   * Signed-in state plus the estimated time until `aws login` is needed again. A cache file
+   * whose estimated session end has passed counts as signed out (its refresh token is expired).
+   */
+  private async getLoginSessionStatus(
+    profileName: string,
+  ): Promise<Pick<AccountSummary, 'signedIn' | 'sessionExpiresAt' | 'sessionExpiryEstimated' | 'sessionExpirySource'>> {
+    const session = await awsFiles.getLoginSession(profileName);
+    if (session === null) {
+      return { signedIn: false, sessionExpiresAt: null };
+    }
+    const { exists, estimate } = await awsFiles.readLoginSessionInfo(session);
+    if (!exists) {
+      return { signedIn: false, sessionExpiresAt: null };
+    }
+    if (!estimate) {
+      return { signedIn: true, sessionExpiresAt: null };
+    }
+    return {
+      signedIn: Date.parse(estimate.sessionExpiresAt) > Date.now(),
+      sessionExpiresAt: estimate.sessionExpiresAt,
+      sessionExpiryEstimated: true,
+      sessionExpirySource: estimate.source,
+    };
   }
 
   private async isLoginSignedIn(profileName: string): Promise<boolean> {

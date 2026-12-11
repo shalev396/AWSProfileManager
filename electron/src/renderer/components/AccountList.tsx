@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import type { Account } from "../types";
 import { getAccountInitials } from "../utils/initials";
-import { getSsoSessionStatus, getSsoUrgency } from "../utils/ssoExpiryLabel";
+import { getReauthStatus, getSsoSessionStatus, getSsoUrgency } from "../utils/ssoExpiryLabel";
 
 const LogoImage: React.FC<{
   logoPath: string;
@@ -134,6 +134,19 @@ const AccountList: React.FC<AccountListProps> = ({
               account.authType === "sso"
                 ? getSsoSessionStatus(account.expiresAt, nowTick)
                 : null;
+            // Time until the user has to sign in again in the browser.
+            const reauth =
+              account.authType === "login"
+                ? getReauthStatus(account.sessionExpiresAt, nowTick, {
+                    estimated: account.sessionExpiryEstimated === true,
+                  })
+                : account.authType === "sso"
+                  ? getReauthStatus(account.expiresAt, nowTick)
+                  : null;
+            const loginSignedIn =
+              account.authType === "login" &&
+              account.signedIn === true &&
+              reauth?.state !== "expired";
 
             return (
               <div
@@ -206,16 +219,24 @@ const AccountList: React.FC<AccountListProps> = ({
                   <div
                     style={{
                       ...styles.ssoStrip,
-                      ...(account.signedIn ? styles.ssoStripOk : styles.ssoStripBad),
+                      ...(!loginSignedIn
+                        ? styles.ssoStripBad
+                        : reauth?.state === "warn"
+                          ? styles.ssoStripSoon
+                          : styles.ssoStripOk),
                     }}
                   >
                     <div style={styles.ssoPrimary}>
-                      {account.signedIn ? "Signed in" : "Signed out"}
+                      {loginSignedIn ? reauth?.label ?? "Signed in" : "Signed out – Sign in"}
                     </div>
                     <div style={styles.ssoHint}>
-                      {account.signedIn
-                        ? "Short-lived credentials refresh automatically for up to 12 hours."
-                        : "Sign in through your browser to get short-lived credentials."}
+                      {!loginSignedIn
+                        ? "Sign in once in your browser; the AWS CLI then refreshes your credentials automatically."
+                        : reauth?.state === "warn"
+                          ? "Your sign-in ends soon. Use Sign in again to start a new 12-hour session."
+                          : account.sessionExpiryEstimated
+                            ? "Estimated from your last browser sign-in (sessions last up to 12 hours)."
+                            : "Credentials refresh automatically until the session ends."}
                     </div>
                   </div>
                 ) : null}
@@ -226,12 +247,18 @@ const AccountList: React.FC<AccountListProps> = ({
                       ...styles.ssoStrip,
                       ...(urgency === "expired" || urgency === "missing"
                         ? styles.ssoStripBad
-                        : {}),
-                      ...(urgency === "soon" ? styles.ssoStripSoon : {}),
-                      ...(urgency === "ok" ? styles.ssoStripOk : {}),
+                        : reauth?.state === "warn"
+                          ? styles.ssoStripSoon
+                          : styles.ssoStripOk),
                     }}
                   >
-                    <div style={styles.ssoPrimary}>{ssoStatus.primary}</div>
+                    <div style={styles.ssoPrimary}>
+                      {urgency === "missing"
+                        ? ssoStatus.primary
+                        : urgency === "expired"
+                          ? "Signed out – Sign in"
+                          : reauth?.label ?? ssoStatus.primary}
+                    </div>
                     {ssoStatus.hint ? (
                       <div style={styles.ssoHint}>{ssoStatus.hint}</div>
                     ) : null}
@@ -307,13 +334,13 @@ Its access key is removed from this computer (app database, ~/.aws files and bac
                   {account.authType === "login" ? (
                     <button
                       type="button"
-                      style={account.signedIn ? styles.btnSsoOutline : styles.btnSsoWide}
+                      style={loginSignedIn ? styles.btnSsoOutline : styles.btnSsoWide}
                       onClick={() => { onAwsLogin(account.id); }}
                     >
-                      {account.signedIn ? "Sign in again" : "Sign in"}
+                      {loginSignedIn ? "Sign in again" : "Sign in"}
                     </button>
                   ) : null}
-                  {(account.authType === "login" && account.signedIn) ||
+                  {loginSignedIn ||
                   (account.authType === "sso" && (urgency === "ok" || urgency === "soon")) ? (
                     <button
                       type="button"
@@ -334,11 +361,13 @@ Its access key is removed from this computer (app database, ~/.aws files and bac
                     <button
                       type="button"
                       style={styles.btnDanger}
-                      title="Delete account"
+                      title="Remove this profile from the app (also signs it out)"
                       onClick={() => {
                         if (
                           window.confirm(
-                            `Delete profile "${account.profileName}"?`,
+                            `Delete profile "${account.profileName}"?
+
+It is signed out and removed from the app and from your AWS config file.`,
                           )
                         ) {
                           onDelete(account.id);
