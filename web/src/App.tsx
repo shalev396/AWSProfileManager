@@ -1,8 +1,18 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { RefreshCw, Palette, Lock, Zap } from "lucide-react";
-import { downloads } from "./config";
+import {
+  installedAppsUrl,
+  linuxDownloads,
+  macDownload,
+  signingKeyFingerprint,
+  signingKeyUrl,
+  storeLinks,
+  verifyDownloadUrl,
+  windowsGithubDownload,
+  type Platform,
+} from "./config";
 
-function detectPlatformFromUserAgent(): "mac" | "windows" | "linux" | null {
+function detectPlatformFromUserAgent(): Platform | null {
   const userAgent = navigator.userAgent.toLowerCase();
   if (userAgent.includes("mac")) {
     return "mac";
@@ -17,9 +27,8 @@ function detectPlatformFromUserAgent(): "mac" | "windows" | "linux" | null {
 }
 
 function App() {
-  const [detectedPlatform] = useState<"mac" | "windows" | "linux" | null>(
-    detectPlatformFromUserAgent,
-  );
+  const [detectedPlatform] = useState<Platform | null>(detectPlatformFromUserAgent);
+  const store = storeLinks();
 
   return (
     <div className="app">
@@ -59,49 +68,79 @@ function App() {
           <div className="container">
             <h3>Download for Your Platform</h3>
             <div className="download-cards">
-              {downloads.map((download) => (
-                <div
-                  key={download.platform}
-                  className={`download-card ${detectedPlatform === download.platform ? "detected" : ""}`}
-                >
-                  <div className="platform-icon">
-                    {download.platform === "mac" && (
-                      <img src="/apple.svg" alt="" width={80} height={80} aria-hidden />
-                    )}
-                    {download.platform === "windows" && (
-                      <img src="/windows.svg" alt="" width={80} height={80} aria-hidden />
-                    )}
-                    {download.platform === "linux" && (
-                      <img src="/linux.svg" alt="" width={80} height={80} aria-hidden />
-                    )}
-                  </div>
-                  <h4>
-                    {download.platform === "mac"
-                      ? "macOS"
-                      : download.platform === "windows"
-                        ? "Windows"
-                        : "Linux"}
-                  </h4>
-                  <p className="platform-desc">
-                    {download.platform === "mac" && "Intel & Apple Silicon"}
-                    {download.platform === "windows" && "64-bit"}
-                    {download.platform === "linux" && "AppImage"}
-                  </p>
-                  <a href={download.url} className="download-btn">
-                    <span className="btn-text">
-                      Download{" "}
-                      {download.filename.split(".").pop()?.toUpperCase()}
-                    </span>
-                  </a>
-                  <p className="compatibility">
-                    {download.platform === "mac" && "macOS 10.15+"}
-                    {download.platform === "windows" && "Windows 10+"}
-                    {download.platform === "linux" &&
-                      "Ubuntu 18.04+, Fedora 30+"}
-                  </p>
+              <div className={`download-card ${detectedPlatform === "mac" ? "detected" : ""}`}>
+                <div className="platform-icon">
+                  <img src="/apple.svg" alt="" width={80} height={80} aria-hidden />
                 </div>
-              ))}
+                <h4>macOS</h4>
+                <p className="platform-desc">Intel &amp; Apple Silicon</p>
+                <a href={macDownload.url} className="download-btn">
+                  <span className="btn-text">{macDownload.label}</span>
+                </a>
+                <p className="compatibility">macOS 10.15+</p>
+              </div>
+
+              <div className={`download-card ${detectedPlatform === "windows" ? "detected" : ""}`}>
+                <div className="platform-icon">
+                  <img src="/windows.svg" alt="" width={80} height={80} aria-hidden />
+                </div>
+                <h4>Windows</h4>
+                {store ? (
+                  <>
+                    <p className="platform-desc">Microsoft Store, signed by Microsoft</p>
+                    <a href={store.install} className="download-btn">
+                      <span className="btn-text">Get it from Microsoft Store</span>
+                    </a>
+                    <p className="secondary-links">
+                      <a href={store.page} target="_blank" rel="noopener noreferrer">
+                        View in Microsoft Store
+                      </a>
+                    </p>
+                    {detectedPlatform === "windows" && <StoreNotice storePage={store.page} />}
+                  </>
+                ) : (
+                  <>
+                    <p className="platform-desc">64-bit</p>
+                    <a href={windowsGithubDownload.url} className="download-btn">
+                      <span className="btn-text">{windowsGithubDownload.label}</span>
+                    </a>
+                  </>
+                )}
+                <p className="compatibility">Windows 10+</p>
+              </div>
+
+              <div className={`download-card ${detectedPlatform === "linux" ? "detected" : ""}`}>
+                <div className="platform-icon">
+                  <img src="/linux.svg" alt="" width={80} height={80} aria-hidden />
+                </div>
+                <h4>Linux</h4>
+                <p className="platform-desc">AppImage or Debian / Ubuntu package</p>
+                <div className="download-btn-row">
+                  {linuxDownloads.map((file) => (
+                    <a key={file.url} href={file.url} className="download-btn">
+                      <span className="btn-text">{file.label}</span>
+                    </a>
+                  ))}
+                </div>
+                <p className="secondary-links">
+                  <a href={verifyDownloadUrl} target="_blank" rel="noopener noreferrer">
+                    Verify this download
+                  </a>
+                  {" · "}
+                  <a href={signingKeyUrl} download>
+                    Signing key
+                  </a>
+                </p>
+                <p className="fingerprint">
+                  Key fingerprint: <code>{signingKeyFingerprint}</code>
+                </p>
+                <p className="compatibility">Ubuntu 22.04+, Debian 12+, Fedora 38+</p>
+              </div>
             </div>
+            <p className="downloads-privacy">
+              Free and open source. No account, no analytics, no telemetry:{" "}
+              <a href="/legal/privacy">Privacy Policy</a>
+            </p>
           </div>
         </section>
 
@@ -149,6 +188,21 @@ function App() {
             </div>
           </div>
         </section>
+        <section className="privacy" id="privacy">
+          <div className="container">
+            <h3>Privacy</h3>
+            <p>
+              AWS Profile Manager collects no personal data and has no analytics or telemetry.
+              Your profiles, settings and logos stay on your computer. The app connects only to
+              AWS (to sign you in, through your AWS CLI and AWS&apos;s sign-in pages) and, for
+              updates, to GitHub or the Microsoft Store. Sign-in tokens stay in the AWS CLI&apos;s
+              own cache, or are encrypted with a key kept in your operating system&apos;s secure
+              storage. This
+              website uses no cookies or tracking.{" "}
+              <a href="/legal/privacy">Read the full privacy policy</a>.
+            </p>
+          </div>
+        </section>
       </main>
 
       <footer>
@@ -170,6 +224,8 @@ function App() {
             >
               Report Issue
             </a>
+            {" · "}
+            <a href="/legal/privacy">Privacy Policy</a>
           </p>
           <p className="disclaimer">
             Not affiliated with, endorsed by, or sponsored by Amazon Web
@@ -177,6 +233,60 @@ function App() {
           </p>
         </div>
       </footer>
+    </div>
+  );
+}
+
+/**
+ * For Windows visitors only, once the Store listing exists: recommends the Store build. The (?)
+ * opens on hover, keyboard focus or tap, and closes with Escape.
+ */
+function StoreNotice({ storePage }: { storePage: string }) {
+  const [open, setOpen] = useState(false);
+  const popId = useId();
+  return (
+    <div className="store-notice">
+      <span>
+        Even though sign-in changed, we recommend Windows users switch to the Microsoft Store
+        build for security.
+      </span>
+      <span
+        className={`help ${open ? "open" : ""}`}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            setOpen(false);
+          }
+        }}
+      >
+        <button
+          type="button"
+          className="help-btn"
+          aria-label="Why switch to the Microsoft Store build?"
+          aria-expanded={open}
+          aria-controls={popId}
+          onClick={() => {
+            setOpen((o) => !o);
+          }}
+        >
+          ?
+        </button>
+        <span id={popId} role="note" className="help-pop">
+          Earlier Windows versions were not code-signed, because a certificate costs more than a
+          free app&apos;s budget, and the version on GitHub still is not. The Microsoft Store
+          build is signed by Microsoft. We recommend uninstalling the current version and
+          reinstalling it from the Microsoft Store:
+          <span className="help-steps">
+            1. <a href={installedAppsUrl}>Open Installed apps</a> (works only on Windows; or go to
+            Settings → Apps → Installed apps) and uninstall AWS Profile Manager.
+            <br />
+            2.{" "}
+            <a href={storePage} target="_blank" rel="noopener noreferrer">
+              Install it from the Microsoft Store
+            </a>
+            .
+          </span>
+        </span>
+      </span>
     </div>
   );
 }

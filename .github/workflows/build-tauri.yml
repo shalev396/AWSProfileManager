@@ -1,0 +1,395 @@
+name: Build Tauri App
+
+# Lints, tests and builds the app on Windows, Linux and macOS. Runs for pull requests to main and
+# by hand, and never publishes anything (read-only token). release.yml calls it with a version and
+# then publishes the `release-assets` artifact it produces.
+on:
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: Version to build (x.y.z); empty keeps app/package.json
+        type: string
+        default: ""
+      release:
+        description: Release build (updater signing key required)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-tauri-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Lint and test
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev
+
+      # Plain rustup (preinstalled on GitHub runners): the repository only allows GitHub-owned and
+      # verified actions.
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal -c clippy,rustfmt && rustup default stable
+
+      - name: Cache Cargo downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-check-${{ runner.os }}-${{ hashFiles('app/src-tauri/Cargo.lock') }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Frontend checks
+        working-directory: app
+        run: |
+          npm ci
+          npm run typecheck
+          npm run lint
+          npm test
+          npm run build
+
+      - name: Rust checks
+        working-directory: app/src-tauri
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo clippy --all-targets --features store -- -D warnings
+          cargo test
+
+  # WCAG 2.1 A/AA checks (axe-core in Chromium) on every app screen and dialog, with the Tauri
+  # backend mocked (app/a11y/tauri-mock.js), plus the website. Any violation fails the job.
+  a11y:
+    name: Accessibility (WCAG 2.1 AA)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            app/package-lock.json
+            web/package-lock.json
+
+      - name: Build the app UI and the website
+        run: |
+          npm ci --prefix app
+          npm ci --prefix web
+          npm run build --prefix app
+          npm run build --prefix web
+
+      - name: Install Chromium
+        working-directory: app
+        run: npx playwright install --with-deps chromium
+
+      - name: Run axe and keyboard checks
+        working-directory: app
+        run: npm run test:a11y
+
+      - name: Upload the failure report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a11y-report
+          path: app/test-results
+          if-no-files-found: ignore
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            args: ""
+          - name: Linux
+            os: ubuntu-22.04
+            args: ""
+          - name: macOS
+            os: macos-latest
+            args: "--target universal-apple-darwin"
+    runs-on: ${{ matrix.os }}
+    env:
+      HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
+      HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev
+
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          if [ "$RUNNER_OS" = macOS ]; then rustup target add aarch64-apple-darwin x86_64-apple-darwin; fi
+
+      - name: Cache Cargo downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-build-${{ runner.os }}-${{ hashFiles('app/src-tauri/Cargo.lock') }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Set the release version
+        if: inputs.version != ''
+        working-directory: app
+        shell: bash
+        run: npm pkg set "version=${{ inputs.version }}"
+
+      # 1.x macOS installs only accept an update signed by the same Developer ID team, so a release
+      # is never built unsigned.
+      - name: Require Apple signing for releases
+        if: runner.os == 'macOS' && inputs.release && env.HAS_APPLE_CERT != 'true'
+        run: |
+          echo "::error::A release needs the APPLE_CERTIFICATE secrets (macOS signing)"
+          exit 1
+
+      # Same approach as the 1.x release workflow: import the Developer ID certificate into our own
+      # keychain (macOS 26+ rejects the temporary-keychain flow). Skipped when the secret is absent.
+      # See docs/macos-signing-and-notarization.md.
+      - name: Import Apple signing certificate
+        if: runner.os == 'macOS' && env.HAS_APPLE_CERT == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/productbuild
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          # shellcheck disable=SC2046 # one argument per existing keychain, as in 1.x
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+          security find-identity -v -p codesigning "$KEYCHAIN"
+          echo "APPLE_SIGNING_IDENTITY=Developer ID Application: Shalev Ben Moshe (S2XPRR59CJ)" >> "$GITHUB_ENV"
+
+      # Same secrets as 1.x (build-electron.yml): APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD (passed as
+      # APPLE_PASSWORD, the name Tauri reads) and APPLE_TEAM_ID; the identity is the 1.x CSC_NAME
+      # with the "Developer ID Application:" prefix Tauri expects.
+      # The certificate itself is not passed to the build step: the identity comes from the keychain
+      # imported above (APPLE_SIGNING_IDENTITY). Tauri notarizes with APPLE_ID /
+      # APPLE_PASSWORD (app-specific password) / APPLE_TEAM_ID when they are set.
+      # The GitHub flavour (no `store` feature). Without the updater key (e.g. a pull request from a
+      # fork) the updater artifacts are skipped; a release build needs the key.
+      - name: Build the app
+        working-directory: app
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Signs the updater artifacts (bundle.createUpdaterArtifacts); see docs/signing-keys.md.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Windows (GitHub build): the switch-to-the-Store recommendation. Off while unset.
+          APM_MS_STORE_PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID }}
+          NO_UPDATER_CONFIG: ${{ (env.HAS_UPDATER_KEY != 'true' && !inputs.release) && '--config src-tauri/tauri.no-updater.conf.json' || '' }}
+        run: |
+          # shellcheck disable=SC2086 # both expand to zero or more separate arguments
+          npx tauri build ${{ matrix.args }} $NO_UPDATER_CONFIG --ci
+
+      - name: Verify macOS signature and notarization
+        if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
+        working-directory: app/src-tauri/target/universal-apple-darwin/release/bundle
+        run: |
+          APP="$(find macos -maxdepth 1 -name '*.app' -type d | head -n1)"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -dv --verbose=2 "$APP" 2>&1 | grep -E "Authority|TeamIdentifier|Timestamp"
+          spctl -a -vvv -t exec "$APP"
+          xcrun stapler validate "$APP"
+
+      # The release assets under the 1.x asset names (what 1.x installs download to update
+      # themselves), electron-updater manifests for them (latest.yml, latest-linux.yml,
+      # latest-mac.yml), the Tauri updater bundles with their .sig files, and the Linux .deb.
+      - name: Stage release assets and the 1.x update bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          OUT="$RUNNER_TEMP/bridge"; mkdir -p "$OUT"
+          B=app/src-tauri/target/release/bundle
+          M=app/src-tauri/target/universal-apple-darwin/release/bundle
+          one() { local f=("$@"); [ "${#f[@]}" -eq 1 ] || { echo "expected one file, got: ${f[*]:-none}" >&2; exit 1; }; echo "${f[0]}"; }
+          sig() { [ -f "$1.sig" ] && cp "$1.sig" "$2.sig" || echo "no updater signature for $1"; }
+          case "$RUNNER_OS" in
+            Windows)
+              EXE="$(one $B/nsis/*-setup.exe)"
+              cp "$EXE" "$OUT/AWS-Profile-Manager-Setup.exe"; sig "$EXE" "$OUT/AWS-Profile-Manager-Setup.exe" ;;
+            Linux)
+              APPIMAGE="$(one $B/appimage/*.AppImage)"
+              cp "$APPIMAGE" "$OUT/AWS-Profile-Manager.AppImage"; sig "$APPIMAGE" "$OUT/AWS-Profile-Manager.AppImage"
+              cp "$(one $B/deb/*.deb)" "$OUT/AWS-Profile-Manager.deb" ;;
+            macOS)
+              # Squirrel.Mac (1.x) installs a zip of the .app (ditto keeps signatures and symlinks);
+              # Tauri's updater uses the .app.tar.gz.
+              ditto -c -k --sequesterRsrc --keepParent "$(one $M/macos/*.app)" "$OUT/AWS-Profile-Manager.zip"
+              cp "$(one $M/dmg/*.dmg)" "$OUT/AWS-Profile-Manager.dmg"
+              for T in "$M"/macos/*.app.tar.gz; do
+                cp "$T" "$OUT/AWS-Profile-Manager.app.tar.gz"; sig "$T" "$OUT/AWS-Profile-Manager.app.tar.gz"
+              done ;;
+          esac
+          node .github/scripts/electron-updater-manifests.mjs "$(node -p "require('./app/package.json').version")" "$OUT"
+          ls -l "$OUT"
+          echo "BRIDGE_DIR=$OUT" >> "$GITHUB_ENV"
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: ${{ env.BRIDGE_DIR }}/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # latest.json for Tauri's updater, then SHA256SUMS over every release asset (all platforms),
+  # signed with the project's GPG key together with the AppImage and the .deb (detached .asc
+  # files); see docs/signing-keys.md. Without the LINUX_GPG_* secrets only the unsigned SHA256SUMS
+  # is written (a release build requires them).
+  checksums:
+    name: Checksums and signatures
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
+
+      - name: Write latest.json (Tauri updater)
+        run: |
+          VERSION="${{ inputs.version }}"
+          [ -n "$VERSION" ] || VERSION="$(node -p "require('./app/package.json').version")"
+          node .github/scripts/tauri-latest-json.mjs "$VERSION" "$RUNNER_TEMP/release" \
+            "https://github.com/${{ github.repository }}/releases/download/v$VERSION"
+          if [ "${{ inputs.release }}" = "true" ] && [ ! -f "$RUNNER_TEMP/release/latest.json" ]; then
+            echo "::error::A release needs latest.json: check TAURI_SIGNING_PRIVATE_KEY"; exit 1
+          fi
+
+      - name: Write and sign SHA256SUMS
+        env:
+          LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+        run: |
+          if [ "${{ inputs.release }}" = "true" ] && [ -z "$LINUX_GPG_PRIVATE_KEY" ]; then
+            echo "::error::A release needs LINUX_GPG_PRIVATE_KEY"; exit 1
+          fi
+          .github/scripts/sign-release.sh "$RUNNER_TEMP/release"
+
+      - name: Upload signed release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/release/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # Microsoft Store package: the `store` build (no self-updater, start at login through the MSIX
+  # StartupTask) packaged with the Windows SDK. Left UNSIGNED: the Store signs it on submission.
+  # Identity values are repository variables from Partner Center (docs/microsoft-store.md). Pull
+  # requests build it with a test identity if they are missing; releases skip it until they exist.
+  # Never a release asset: upload the artifact to Partner Center.
+  msix:
+    name: Build (Microsoft Store MSIX)
+    needs: check
+    if: ${{ !inputs.release || vars.MSIX_IDENTITY_NAME != '' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Cache Cargo downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-store-${{ runner.os }}-${{ hashFiles('app/src-tauri/Cargo.lock') }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Set the release version
+        if: inputs.version != ''
+        working-directory: app
+        shell: bash
+        run: npm pkg set "version=${{ inputs.version }}"
+
+      - name: Build the Store executable
+        working-directory: app
+        run: npx tauri build --no-bundle --features store --ci
+
+      - name: Package MSIX
+        shell: powershell
+        env:
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          $version = node -p "require('./app/package.json').version"
+          powershell -NoProfile -ExecutionPolicy Bypass -File app/src-tauri/windows/msix/build-msix.ps1 `
+            -Exe app/src-tauri/target/release/aws-profile-manager.exe -Version $version -OutDir "$env:RUNNER_TEMP/msix"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload MSIX
+        uses: actions/upload-artifact@v4
+        with:
+          name: tauri-msix
+          path: ${{ runner.temp }}/msix/AWS-Profile-Manager.msix
+          if-no-files-found: error
+          retention-days: 14

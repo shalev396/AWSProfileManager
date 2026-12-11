@@ -29,20 +29,18 @@ Short version. Full details: [macos-signing-and-notarization.md](macos-signing-a
 ## 4. GitHub secrets
 - `base64 < devid.p12 | tr -d '\n' | gh secret set APPLE_CERTIFICATE`
 - `gh secret set APPLE_CERTIFICATE_PASSWORD` (only if the password changed)
-- Update `APPLE_CERTIFICATE` (and password if changed) in `electron/.env` if you keep one
 - `gh secret set APPLE_APP_SPECIFIC_PASSWORD` (only if step 2 was done)
 - `APPLE_ID` and `APPLE_TEAM_ID` normally stay the same
 
 ## 5. Release and verify
-- Push to `main` (or re-run "Build and Release Electron App")
+- Run the "Build Tauri App" workflow (`gh workflow run build-tauri.yml`)
 - `gh run watch`
 - macOS job: "Import Apple signing certificate" shows `1 valid identities found`
-- Packaging log shows `notarization successful`
-- "Verify macOS signature & notarization" passes
-- The new release is published with the DMG, ZIP, EXE and AppImage
+- The "Build the app" step log shows the notarization succeeded
+- "Verify macOS signature and notarization" passes
 
 ## 6. Cleanup and reminders
-- Delete leftover local secrets (`electron/.env`, old keychain identity) from any machine you're giving up
+- Delete leftover local secrets (old keychain identity) from any machine you're giving up
 - Calendar reminder: 1 month before membership expiry
 - Calendar reminder: 1 month before certificate expiry
 - After each WWDC (June): check developer.apple.com for new agreements
