@@ -45,7 +45,7 @@ Partner Center → the app → **Start your submission**. Fill in the sections b
 ### Properties
 
 - Category: **Developer tools**. Subcategory: none.
-- Privacy policy URL: **https://awsprofilemanager.shalev396.com/#privacy**
+- Privacy policy URL: **https://awsprofilemanager.shalev396.com/privacy**
 - Website: **https://awsprofilemanager.shalev396.com**
 - Support contact info: **https://github.com/shalev396/AWSProfileManager/issues**
 - Product declarations: tick **"This app has been tested to meet accessibility guidelines"** only if you checked it; leave the others unticked.

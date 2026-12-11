@@ -137,6 +137,10 @@ function App() {
                 <p className="compatibility">Ubuntu 22.04+, Debian 12+, Fedora 38+</p>
               </div>
             </div>
+            <p className="downloads-privacy">
+              Free and open source. No account, no analytics, no telemetry:{" "}
+              <a href="/privacy">Privacy Policy</a>
+            </p>
           </div>
         </section>
 
@@ -194,7 +198,8 @@ function App() {
               updates, to GitHub or the Microsoft Store. Sign-in tokens stay in the AWS CLI&apos;s
               own cache, or are encrypted with a key kept in your operating system&apos;s secure
               storage. This
-              website uses no cookies or tracking.
+              website uses no cookies or tracking.{" "}
+              <a href="/privacy">Read the full privacy policy</a>.
             </p>
           </div>
         </section>
@@ -219,6 +224,8 @@ function App() {
             >
               Report Issue
             </a>
+            {" · "}
+            <a href="/privacy">Privacy Policy</a>
           </p>
           <p className="disclaimer">
             Not affiliated with, endorsed by, or sponsored by Amazon Web
