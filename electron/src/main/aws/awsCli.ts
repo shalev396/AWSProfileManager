@@ -130,6 +130,23 @@ export function buildVerifyArgs(profile: string): string[] {
   return ['sts', 'get-caller-identity', '--profile', profile, '--output', 'json', '--no-cli-pager'];
 }
 
+/** IAM role names: [\w+=,.@-]{1,64}. */
+export const ROLE_NAME_RE = /^[\w+=,.@-]{1,64}$/;
+
+/** `iam get-login-profile` without --user-name reads the caller's own login profile. */
+export function buildGetLoginProfileArgs(profile: string): string[] {
+  assertProfileName(profile);
+  return ['iam', 'get-login-profile', '--profile', profile, '--output', 'json', '--no-cli-pager'];
+}
+
+export function buildGetRoleArgs(profile: string, roleName: string): string[] {
+  assertProfileName(profile);
+  if (!ROLE_NAME_RE.test(roleName)) {
+    throw new Error('Invalid IAM role name.');
+  }
+  return ['iam', 'get-role', '--role-name', roleName, '--profile', profile, '--output', 'json', '--no-cli-pager'];
+}
+
 // ---------------------------------------------------------------------------------------------
 // Process runner (injectable)
 // ---------------------------------------------------------------------------------------------
@@ -263,6 +280,11 @@ export function defaultAwsCandidates(
       if (base) {
         out.push(path.win32.join(base, 'Amazon', 'AWSCLIV2', 'aws.exe'));
       }
+    }
+    // Per-user MSI install ("Install just for me"). Also covers an app that was started before
+    // the installer ran and still has the old PATH.
+    if (env.LOCALAPPDATA) {
+      out.push(path.win32.join(env.LOCALAPPDATA, 'Programs', 'Amazon', 'AWSCLIV2', 'aws.exe'));
     }
   } else if (platform === 'darwin') {
     out.push('/usr/local/bin/aws', '/opt/homebrew/bin/aws');
@@ -501,6 +523,28 @@ export class AwsCli {
       arn: parsed.Arn,
       ...(typeof parsed.UserId === 'string' ? { userId: parsed.UserId } : {}),
     };
+  }
+
+  /** Runs a read-only AWS CLI command and returns its parsed JSON output. */
+  private async readJson(args: string[], what: string): Promise<unknown> {
+    const exe = await this.requireSupported();
+    const r = await this.runner(exe, args, { env: this.env, timeoutMs: SHORT_TIMEOUT_MS }).result;
+    if (r.code !== 0) {
+      throw new Error(describeFailure(r, what));
+    }
+    try {
+      return JSON.parse(r.stdout) as unknown;
+    } catch {
+      throw new Error(`Unexpected output from ${what}`);
+    }
+  }
+
+  getOwnLoginProfile(profile: string): Promise<unknown> {
+    return this.readJson(buildGetLoginProfileArgs(profile), 'aws iam get-login-profile');
+  }
+
+  getRole(profile: string, roleName: string): Promise<unknown> {
+    return this.readJson(buildGetRoleArgs(profile, roleName), 'aws iam get-role');
   }
 }
 

@@ -56,3 +56,14 @@ export function getReauthStatus(
     label: `Signed in · re-authenticate in ${countdown}`,
   };
 }
+
+/** Length of a sign-in session: "12 hours", "1 hour", "30 days", "36 hours". */
+export function formatSessionLength(seconds: number): string {
+  const hours = seconds / 3600;
+  if (hours >= 48 && Number.isInteger(hours / 24)) {
+    const d = hours / 24;
+    return `${d} day${d === 1 ? "" : "s"}`;
+  }
+  const h = Math.round(hours * 10) / 10;
+  return `${h} hour${h === 1 ? "" : "s"}`;
+}

@@ -30,6 +30,12 @@ export interface Account {
   /** True when sessionExpiresAt is an estimate. */
   sessionExpiryEstimated?: boolean;
   sessionExpirySource?: string;
+  /** Session length used for the countdown (from IAM, or the 12 h default). */
+  sessionDurationSeconds?: number;
+  /** True when the session length was read from IAM. */
+  sessionDurationVerified?: boolean;
+  /** Shown on hover: where the length came from, or why it could not be verified. */
+  sessionDurationDetail?: string;
   /** Legacy access-key account (read-only). */
   legacy?: boolean;
   createdAt: string;

@@ -244,6 +244,11 @@ if (!gotSingleInstanceLock) {
 
       await ensureAwsDir();
       setTrayUpdateCallback(updateTray);
+      // A background check read the session length from IAM: refresh the cards and the tray.
+      getAccountService().onSessionInfoChanged(() => {
+        notifyRendererStateChanged();
+        void updateTray().catch(() => undefined);
+      });
 
       trayManager = new TrayManager();
       trayManager.createTray();

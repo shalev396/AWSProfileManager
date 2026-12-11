@@ -73,6 +73,12 @@ export interface AccountSummary {
   sessionExpiryEstimated?: boolean;
   /** Where the AWS sign-in time came from: 'id-token' | 'file-created' | 'file-modified'. */
   sessionExpirySource?: string;
+  /** AWS sign-in: session length used for the countdown (from IAM, or the 12 h default). */
+  sessionDurationSeconds?: number;
+  /** AWS sign-in: true when the session length was read from IAM. */
+  sessionDurationVerified?: boolean;
+  /** AWS sign-in: shown on hover, e.g. why the length could not be verified. */
+  sessionDurationDetail?: string;
   /** Legacy access-key account (read-only, cannot be activated). */
   legacy?: boolean;
   createdAt: string;

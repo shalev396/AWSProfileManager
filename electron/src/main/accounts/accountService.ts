@@ -17,7 +17,14 @@ import {
   type CallerIdentity,
   type LoginHandle,
 } from '../aws/awsCli';
+import {
+  DEFAULT_SIGNIN_SESSION_SECONDS,
+  checkSigninSessionDuration,
+  isCheckCurrent,
+  parseSessionDurationCheck,
+} from '../aws/loginSession';
 import { getSecretService, isEncryptionAvailable } from '../security/secretService';
+import { getSetting, setSetting } from '../settings/kvSettings';
 import { getAccountRepository } from './accountRepository';
 import type { AccountRow, AccountSummary, ResolvedAccount, SsoSecretPayload } from './types';
 import { copyLogoToStore, removeStoredLogo } from './logos';
@@ -121,9 +128,16 @@ interface SignInEntry {
 /** Refresh OIDC access token this many seconds before its expiry. */
 const SSO_ACCESS_REFRESH_SKEW_MS = 60_000;
 
+/** Settings key for the saved session-length check of one login_session. */
+function sessionCheckKey(loginSession: string): string {
+  return `signin_session_check:${loginSession}`;
+}
+
 export class AccountService {
   /** In-flight `aws login` processes, by account id. */
   private readonly loginsInFlight = new Map<string, SignInEntry>();
+  private readonly durationChecksInFlight = new Set<string>();
+  private readonly sessionInfoListeners: (() => void)[] = [];
 
   private secret() {
     return getSecretService();
@@ -189,7 +203,18 @@ export class AccountService {
    */
   private async getLoginSessionStatus(
     profileName: string,
-  ): Promise<Pick<AccountSummary, 'signedIn' | 'sessionExpiresAt' | 'sessionExpiryEstimated' | 'sessionExpirySource'>> {
+  ): Promise<
+    Pick<
+      AccountSummary,
+      | 'signedIn'
+      | 'sessionExpiresAt'
+      | 'sessionExpiryEstimated'
+      | 'sessionExpirySource'
+      | 'sessionDurationSeconds'
+      | 'sessionDurationVerified'
+      | 'sessionDurationDetail'
+    >
+  > {
     const session = await awsFiles.getLoginSession(profileName);
     if (session === null) {
       return { signedIn: false, sessionExpiresAt: null };
@@ -201,12 +226,53 @@ export class AccountService {
     if (!estimate) {
       return { signedIn: true, sessionExpiresAt: null };
     }
+    const stored = parseSessionDurationCheck(getSetting(sessionCheckKey(session)));
+    const check = stored?.signedInAt === estimate.signedInAt ? stored : null;
+    const durationSeconds = check?.durationSeconds ?? DEFAULT_SIGNIN_SESSION_SECONDS;
+    const expiresMs = Date.parse(estimate.signedInAt) + durationSeconds * 1000;
+    const signedIn = expiresMs > Date.now();
+    if (signedIn && !isCheckCurrent(stored, estimate.signedInAt)) {
+      this.scheduleSessionDurationCheck(profileName, session, estimate.signedInAt);
+    }
     return {
-      signedIn: Date.parse(estimate.sessionExpiresAt) > Date.now(),
-      sessionExpiresAt: estimate.sessionExpiresAt,
-      sessionExpiryEstimated: true,
+      signedIn,
+      sessionExpiresAt: new Date(expiresMs).toISOString(),
+      // Exact only when the length was read from IAM and the sign-in time from the token.
+      sessionExpiryEstimated: !(check?.verified === true && estimate.source === 'id-token'),
       sessionExpirySource: estimate.source,
+      sessionDurationSeconds: durationSeconds,
+      sessionDurationVerified: check?.verified === true,
+      sessionDurationDetail:
+        check?.detail ?? 'Checking the session length set in IAM. Using the AWS default of 12 hours until then.',
     };
+  }
+
+  /**
+   * Reads the session length from IAM in the background (once per browser sign-in; failures are
+   * retried after 30 minutes), saves it, and tells the UI to refresh.
+   */
+  private scheduleSessionDurationCheck(profileName: string, session: string, signedInAt: string): void {
+    const key = `${session}|${signedInAt}`;
+    if (this.durationChecksInFlight.has(key)) {
+      return;
+    }
+    this.durationChecksInFlight.add(key);
+    void checkSigninSessionDuration(this.cli(), profileName, signedInAt)
+      .then((check) => {
+        setSetting(sessionCheckKey(session), JSON.stringify(check));
+        for (const listener of this.sessionInfoListeners) {
+          listener();
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        this.durationChecksInFlight.delete(key);
+      });
+  }
+
+  /** Called when a background session check finished (the UI and tray should refresh). */
+  onSessionInfoChanged(listener: () => void): void {
+    this.sessionInfoListeners.push(listener);
   }
 
   private async isLoginSignedIn(profileName: string): Promise<boolean> {

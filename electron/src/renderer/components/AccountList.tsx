@@ -1,7 +1,17 @@
 import React, { useState, useEffect } from "react";
 import type { Account } from "../types";
 import { getAccountInitials } from "../utils/initials";
-import { getReauthStatus, getSsoSessionStatus, getSsoUrgency } from "../utils/ssoExpiryLabel";
+import {
+  formatSessionLength,
+  getReauthStatus,
+  getSsoSessionStatus,
+  getSsoUrgency,
+} from "../utils/ssoExpiryLabel";
+
+/** Session length for hints; falls back to the AWS default. */
+function sessionLengthText(seconds: number | undefined): string {
+  return formatSessionLength(seconds ?? 12 * 60 * 60);
+}
 
 const LogoImage: React.FC<{
   logoPath: string;
@@ -217,6 +227,10 @@ const AccountList: React.FC<AccountListProps> = ({
 
                 {account.authType === "login" ? (
                   <div
+                    title={loginSignedIn ? account.sessionDurationDetail : undefined}
+                    data-session-duration-verified={
+                      loginSignedIn ? String(account.sessionDurationVerified === true) : undefined
+                    }
                     style={{
                       ...styles.ssoStrip,
                       ...(!loginSignedIn
@@ -228,15 +242,20 @@ const AccountList: React.FC<AccountListProps> = ({
                   >
                     <div style={styles.ssoPrimary}>
                       {loginSignedIn ? reauth?.label ?? "Signed in" : "Signed out – Sign in"}
+                      {loginSignedIn && account.sessionDurationVerified !== true ? (
+                        <span style={styles.unverifiedMark} aria-label="Session length not verified">
+                          {" "}ⓘ
+                        </span>
+                      ) : null}
                     </div>
                     <div style={styles.ssoHint}>
                       {!loginSignedIn
                         ? "Sign in once in your browser; the AWS CLI then refreshes your credentials automatically."
                         : reauth?.state === "warn"
-                          ? "Your sign-in ends soon. Use Sign in again to start a new 12-hour session."
-                          : account.sessionExpiryEstimated
-                            ? "Estimated from your last browser sign-in (sessions last up to 12 hours)."
-                            : "Credentials refresh automatically until the session ends."}
+                          ? `Your sign-in ends soon. Use Sign in again to start a new session (${sessionLengthText(account.sessionDurationSeconds)}).`
+                          : account.sessionDurationVerified === true
+                            ? `Session length ${sessionLengthText(account.sessionDurationSeconds)}, read from IAM. Credentials refresh automatically until then.`
+                            : "Using the AWS default of 12 hours (couldn't verify; hover for details)."}
                     </div>
                   </div>
                 ) : null}
@@ -595,6 +614,11 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 600,
     color: "#334155",
     lineHeight: 1.35,
+  },
+  unverifiedMark: {
+    color: "#94a3b8",
+    fontWeight: 500,
+    cursor: "help",
   },
   ssoHint: {
     marginTop: "4px",

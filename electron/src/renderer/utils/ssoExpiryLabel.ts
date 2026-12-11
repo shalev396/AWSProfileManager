@@ -77,5 +77,5 @@ export function getSsoSessionStatus(
  * Identity Center profiles (from `expiresAt`) and AWS sign-in profiles (estimated session end).
  * Same formatter as the tray menu.
  */
-export { getReauthStatus, REAUTH_WARN_MS } from "../../shared/reauth";
+export { getReauthStatus, formatSessionLength, REAUTH_WARN_MS } from "../../shared/reauth";
 export type { ReauthStatus, ReauthState } from "../../shared/reauth";
