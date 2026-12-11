@@ -211,6 +211,14 @@ header h1 {
   font-weight: 600;
 }
 
+.fingerprint {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.fingerprint code { white-space: nowrap; font-size: 10.5px; }
+
 .store-notice {
   margin-top: 16px;
   padding: 12px 14px;

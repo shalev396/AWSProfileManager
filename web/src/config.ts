@@ -35,6 +35,10 @@ export const linuxDownloads: DownloadFile[] = [
 /** How to check a Linux download against SHA256SUMS and the project's GPG key. */
 export const verifyDownloadUrl = `${GITHUB_REPO}/blob/main/docs/signing-keys.md#how-users-verify-a-download-linux-macos-windows-with-gpg4win`;
 
+/** The release GPG key (also docs/release-signing-key.asc and https://github.com/shalev396.gpg). */
+export const signingKeyUrl = '/release-signing-key.asc';
+export const signingKeyFingerprint = '78FA 8C16 91FC EE6D E0FE  A703 995F 3B97 C682 1762';
+
 /** Windows Settings → Apps → Installed apps (works only on Windows). */
 export const installedAppsUrl = 'ms-settings:appsfeatures';
 

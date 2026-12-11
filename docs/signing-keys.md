@@ -1,5 +1,13 @@
 # Signing keys: what they are, how to make them, what to back up
 
+**Current keys** (already configured):
+
+- Release GPG key: `AWS Profile Manager release signing <shalev396@users.noreply.github.com>`, ed25519, expires 2029-12-10. Fingerprint **`78FA 8C16 91FC EE6D E0FE  A703 995F 3B97 C682 1762`**. Public key: [`docs/release-signing-key.asc`](release-signing-key.asc) and `https://awsprofilemanager.shalev396.com/release-signing-key.asc`.
+- Tauri updater key: public key in `app/src-tauri/tauri.conf.json` → `plugins.updater.pubkey`.
+- GitHub secrets: `LINUX_GPG_PRIVATE_KEY`, `LINUX_GPG_PASSPHRASE`, `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Release runs fail if any is missing.
+
+The rest of this page explains how these were made and how to renew or replace them.
+
 A signature proves two things about a file: **who** made it (only the holder of a private key can produce the signature) and that **nobody changed it** afterwards (any changed byte breaks the signature). Each platform checks signatures differently, so the project uses one mechanism per job. All of them are free except the Apple membership you already have.
 
 | Key | Protects | Who checks it | Cost |
@@ -99,9 +107,10 @@ It asks for a password (save it in Bitwarden) and writes the private key to `~/.
 
 ### Use it
 
-1. Put the public key (contents of the `.pub` file) in `app/src-tauri/tauri.conf.json` → `plugins.updater.pubkey`, replacing `REPLACE_WITH_MINISIGN_PUBLIC_KEY`, and set `bundle.createUpdaterArtifacts` to `true`. Commit.
+1. Put the public key (contents of the `.pub` file) in `app/src-tauri/tauri.conf.json` → `plugins.updater.pubkey`, with `bundle.createUpdaterArtifacts` set to `true` (both done). Commit.
 2. Repository secrets: `TAURI_SIGNING_PRIVATE_KEY` = contents of `~/.tauri/aws-profile-manager.key`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` = its password. The workflow already passes both to the build.
-3. Each release then carries `latest.json` and `.sig` files; publish them with the other release assets.
+3. Each release then carries `latest.json` and `.sig` files (`.github/scripts/tauri-latest-json.mjs` writes `latest.json` for the renamed release assets); `release.yml` publishes them with the other assets.
+4. Local builds without the private key: `npm run tauri build -- --config src-tauri/tauri.no-updater.conf.json`.
 
 ## 3. Back up in Bitwarden
 

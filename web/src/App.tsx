@@ -4,6 +4,8 @@ import {
   installedAppsUrl,
   linuxDownloads,
   macDownload,
+  signingKeyFingerprint,
+  signingKeyUrl,
   storeLinks,
   verifyDownloadUrl,
   windowsGithubDownload,
@@ -124,6 +126,13 @@ function App() {
                   <a href={verifyDownloadUrl} target="_blank" rel="noopener noreferrer">
                     Verify this download
                   </a>
+                  {" · "}
+                  <a href={signingKeyUrl} download>
+                    Signing key
+                  </a>
+                </p>
+                <p className="fingerprint">
+                  Key fingerprint: <code>{signingKeyFingerprint}</code>
                 </p>
                 <p className="compatibility">Ubuntu 22.04+, Debian 12+, Fedora 38+</p>
               </div>
