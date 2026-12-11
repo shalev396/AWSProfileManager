@@ -128,11 +128,35 @@ Use made-up account names (Development, Staging, Production) and no real account
 
 **Submit for certification**. Certification usually takes **1 to 3 business days** (sometimes longer for a first submission or a restricted capability). You get an email; failures come with a report saying what to fix. After it passes, the listing goes live within a few hours.
 
-## 5. Each new release
+## 5. Each new release (automatic)
 
-1. Raise the version in `app/package.json` (the MSIX version becomes `<version>.0`, and it must be higher than the last submission).
-2. Run the workflow, download **tauri-msix**.
-3. Partner Center → the app → **Update** (creates a new submission from the last one) → **Packages**: remove the old package, add the new `.msix` → update **What's new** → **Submit for certification**.
+The **first** submission is done by hand (step 4): the Store submission API can only update an app that already has a published submission. After that first submission is published, every merge to `main` submits the new version automatically.
+
+`release.yml` publishes the GitHub release, then its **Submit to the Microsoft Store** job uploads `AWS-Profile-Manager.msix` with the Microsoft Store Developer CLI (`msstore publish --replacePackages`). That creates a new submission from the last published one (listing, pricing and age rating are kept), swaps in the new package and submits it for certification. The MSIX version is `<release version>.0`, so it always rises with the tag.
+
+The job is skipped (not failed) until all of these are set. If the Store rejects a submission, only that job fails, loudly; the GitHub release stays published. Fix the cause and use **Re-run failed jobs** on that run.
+
+### Create the Microsoft Entra app (once)
+
+1. Partner Center → gear icon → **Account settings** → **User management** → **Microsoft Entra applications** (if asked, first link or create the Microsoft Entra tenant: **Account settings** → **Tenants**).
+2. **Create Microsoft Entra application** → name it e.g. `aws-profile-manager-ci` → give it the **Manager** role (or **Developer**) → **Save**.
+3. Open the new app: copy its **Client ID**. Under **Keys**, **Add new key**, and copy the key at once (it is shown only once; it expires, by default after 1 year, so renew it before then).
+4. The **Tenant ID** is on the same page (or **Account settings** → **Tenants**). The **Seller ID** is in **Account settings** → **Legal info** → **Developer** tab.
+
+### GitHub settings
+
+Repository → **Settings → Secrets and variables → Actions**:
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| Secret | `MS_STORE_TENANT_ID` | Tenant ID |
+| Secret | `MS_STORE_SELLER_ID` | Seller ID |
+| Secret | `MS_STORE_CLIENT_ID` | Client ID of the Entra app |
+| Secret | `MS_STORE_CLIENT_SECRET` | The key from step 3 |
+| Variable | `MS_STORE_PRODUCT_ID` | Store ID (step 3 of the setup above) |
+| Variable | `MSIX_IDENTITY_NAME` (+ `MSIX_PUBLISHER`, `MSIX_PUBLISHER_DISPLAY_NAME`) | Product identity (step 3); without them no MSIX is built |
+
+To submit by hand instead (for example to change the listing at the same time): Partner Center → the app → **Update** → **Packages**: remove the old package, add the new `.msix` from the run's **tauri-msix** artifact → update **What's new** → **Submit for certification**. Don't do both for one version.
 
 Store installs update themselves after the new version passes certification.
 

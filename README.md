@@ -69,7 +69,7 @@ Merging a pull request into `main` (any change under `app/`, the workflows or `.
 3. `build-tauri.yml` lints, tests and builds all platforms, then writes `latest.json` (2.x updates), `latest.yml` / `latest-linux.yml` / `latest-mac.yml` (1.x updates), `SHA256SUMS` and the GPG signatures.
 4. If everything succeeded the assets are uploaded and the release is published; otherwise the draft and its tag are deleted.
 
-Release assets: `AWS-Profile-Manager-Setup.exe`, `AWS-Profile-Manager.dmg`, `AWS-Profile-Manager.zip`, `AWS-Profile-Manager.app.tar.gz`, `AWS-Profile-Manager.AppImage`, `AWS-Profile-Manager.deb`, the `.sig` updater signatures, `latest*.yml`, `latest.json`, `SHA256SUMS`, and `.asc` GPG signatures. The Microsoft Store package is never a release asset; once the `MSIX_*` variables exist the release run also builds it as a workflow artifact for Partner Center.
+Release assets: `AWS-Profile-Manager-Setup.exe`, `AWS-Profile-Manager.dmg`, `AWS-Profile-Manager.zip`, `AWS-Profile-Manager.app.tar.gz`, `AWS-Profile-Manager.AppImage`, `AWS-Profile-Manager.deb`, the `.sig` updater signatures, `latest*.yml`, `latest.json`, `SHA256SUMS`, and `.asc` GPG signatures. The Microsoft Store package is never a release asset; once the `MSIX_*` variables exist the release run also builds it as a workflow artifact, and once the `MS_STORE_*` secrets exist it submits it to the Store for certification after the GitHub release is published (the first Store submission is made by hand; see [docs/microsoft-store.md](docs/microsoft-store.md)).
 
 ### Size and memory compared with the Electron build
 

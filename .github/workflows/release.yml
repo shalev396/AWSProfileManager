@@ -131,3 +131,65 @@ jobs:
         run: |
           gh release delete "$TAG" --yes --cleanup-tag || true
           gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$TAG" 2>/dev/null || true
+
+  # Microsoft Store: submit the MSIX for certification once the GitHub release is public.
+  # Skipped (not failed) until the MS_STORE_* secrets and variables are set. A failure here
+  # leaves the GitHub release alone (cleanup does not depend on this job); fix and re-run it.
+  store:
+    name: Submit to the Microsoft Store
+    needs: [prepare, build, publish]
+    if: ${{ needs.publish.result == 'success' }}
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      MS_STORE_TENANT_ID: ${{ secrets.MS_STORE_TENANT_ID }}
+      MS_STORE_SELLER_ID: ${{ secrets.MS_STORE_SELLER_ID }}
+      MS_STORE_CLIENT_ID: ${{ secrets.MS_STORE_CLIENT_ID }}
+      MS_STORE_CLIENT_SECRET: ${{ secrets.MS_STORE_CLIENT_SECRET }}
+      MS_STORE_PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID }}
+      MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+    steps:
+      - name: Check the Store configuration
+        id: gate
+        shell: bash
+        run: |
+          missing=""
+          for v in MS_STORE_TENANT_ID MS_STORE_SELLER_ID MS_STORE_CLIENT_ID MS_STORE_CLIENT_SECRET MS_STORE_PRODUCT_ID MSIX_IDENTITY_NAME; do
+            [ -n "${!v}" ] || missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then
+            echo "::notice::Microsoft Store submission skipped, not configured:$missing"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/download-artifact@v4
+        if: ${{ steps.gate.outputs.enabled == 'true' }}
+        with:
+          name: tauri-msix
+          path: msix
+
+      - name: Set up the Microsoft Store Developer CLI
+        if: ${{ steps.gate.outputs.enabled == 'true' }}
+        uses: microsoft/microsoft-store-apppublisher@v1.4
+
+      - name: Submit the MSIX for certification
+        if: ${{ steps.gate.outputs.enabled == 'true' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msix = Join-Path $PWD 'msix/AWS-Profile-Manager.msix'
+          if (-not (Test-Path $msix)) { Write-Output "::error::tauri-msix artifact has no AWS-Profile-Manager.msix"; exit 1 }
+          msstore reconfigure --tenantId $env:MS_STORE_TENANT_ID --sellerId $env:MS_STORE_SELLER_ID `
+            --clientId $env:MS_STORE_CLIENT_ID --clientSecret $env:MS_STORE_CLIENT_SECRET
+          if ($LASTEXITCODE -ne 0) { Write-Output "::error::msstore reconfigure failed"; exit 1 }
+          # Uploads the package into a new submission (copied from the last published one),
+          # replaces the old package and commits it for certification (no --noCommit).
+          msstore publish (Split-Path $msix) --inputFile $msix --appId $env:MS_STORE_PRODUCT_ID --replacePackages --verbose
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output "::error::Microsoft Store submission failed. The GitHub release is already public and stays; fix the cause and re-run this job."
+            exit 1
+          }
+          msstore submission status $env:MS_STORE_PRODUCT_ID
