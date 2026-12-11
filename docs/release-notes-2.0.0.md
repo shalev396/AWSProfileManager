@@ -11,4 +11,5 @@ The same app, rebuilt on Tauri: a much smaller download and a fraction of the me
 - **Profiles that still use access keys** stay read-only: convert them to AWS sign-in or remove the key.
 - The security notice shows again until you tick *Don't show this again*.
 - macOS: if the update does not install by itself, download the `.dmg` and replace the app in Applications.
-- Windows: also coming to the Microsoft Store (signed by Microsoft, updated by the Store). A one-time banner links to it once the listing is live.
+- Windows: the Microsoft Store build is recommended (signed by Microsoft, updated by the Store). Once it is live, the version from GitHub suggests switching to it.
+- Linux: downloads come with `SHA256SUMS` and GPG signatures (see docs/signing-keys.md).

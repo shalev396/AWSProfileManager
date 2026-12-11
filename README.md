@@ -11,6 +11,8 @@ Desktop app to manage AWS CLI profiles. Switch between multiple AWS accounts fro
 You can install the desktop app from the download page:
 
 - **Download page:** [Install AWS Profile Manager](https://awsprofilemanager.shalev396.com) — get the latest installers for Windows, macOS, and Linux.
+- **Windows:** the Microsoft Store build is recommended (signed by Microsoft). The installer on GitHub is not code-signed, so Windows warns about it.
+- **Linux:** the AppImage and `.deb` are signed with the project's GPG key; see [verifying a download](docs/signing-keys.md#how-users-verify-a-download-linux-macos-windows-with-gpg4win).
 
 If you host your own build, use your downloads URL (e.g. `https://your-domain.com/downloads/`).
 
@@ -54,7 +56,7 @@ cd app
 npm run tauri build    # Linux: AppImage + deb in src-tauri/target/release/bundle/
 ```
 
-Windows (NSIS `.exe`) and macOS (universal `.dmg`) builds come from CI: run the **Build Tauri App** workflow (`.github/workflows/build-tauri.yml`, manual or on pushes to `feat/tauri`) and download the artifacts. macOS signing and notarization use the same secrets as the 1.x release workflow (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`); without them the macOS build is unsigned.
+Windows (NSIS `.exe`) and macOS (universal `.dmg`) builds come from CI: run the **Build Tauri App** workflow (`.github/workflows/build-tauri.yml`, manual or on pushes to `feat/tauri`) and download the artifacts (`release-assets` holds every release file plus `SHA256SUMS` and the GPG signatures). macOS signing and notarization use the same secrets and steps as the 1.x release workflow (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`); without them the macOS build is unsigned. Linux signing uses `LINUX_GPG_PRIVATE_KEY` / `LINUX_GPG_PASSPHRASE`.
 
 ### Size and memory compared with the Electron build
 
@@ -69,13 +71,9 @@ Measured on Linux x86-64 (Arch, WSLg), same data (4 profiles), window open and i
 
 Windows and macOS use the WebView already on the system (WebView2, WKWebView), so their installers contain little more than the 12 MB binary instead of a bundled Chromium; those sizes come from CI and were not measured here.
 
-### Updater signing key
+### Signing keys
 
-Tauri's updater refuses any update that is not signed with the key whose public half is built into the app. It is **off** until a key is configured:
-
-1. `cd app && npx tauri signer generate -w ~/.tauri/aws-profile-manager.key` (keep the private key and its password offline / in a secret store).
-2. Put the printed public key in `app/src-tauri/tauri.conf.json` → `plugins.updater.pubkey` (replacing `REPLACE_WITH_MINISIGN_PUBLIC_KEY`).
-3. Add the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, set `bundle.createUpdaterArtifacts` to `true`, and publish the generated `latest.json` with each release (the endpoint is `releases/latest/download/latest.json`).
+All signing is free apart from the existing Apple membership: macOS uses the Apple Developer ID certificate, the Windows Store build is signed by Microsoft, Linux downloads and `SHA256SUMS` are signed with the project's GPG key, and in-app updates are checked against the Tauri updater key (off until a key is configured). How to create each key, publish it and back it up: [docs/signing-keys.md](docs/signing-keys.md).
 
 ## Publishing to the Microsoft Store
 
@@ -88,23 +86,7 @@ On Windows the recommended download is the Microsoft Store: the Store signs the 
 - runs with `runFullTrust`, which it needs to run the AWS CLI and edit `%USERPROFILE%\.aws` (MSIX does not virtualize that folder);
 - keeps its own data in the package's private AppData (removed when the app is uninstalled). It still imports 1.x data from the real `%APPDATA%\AWS Profile Manager` on first start.
 
-**One-time setup**
-
-1. Create a free individual developer account at [storedeveloper.microsoft.com](https://storedeveloper.microsoft.com) (Partner Center).
-2. In Partner Center: **Apps and games → New product → MSIX or PWA app**, and reserve the name "AWS Profile Manager".
-3. Open the app → **Product management → Product identity** and copy the values into GitHub repository **variables** (Settings → Secrets and variables → Actions → Variables):
-
-   | Variable | Product identity field |
-   | --- | --- |
-   | `MSIX_IDENTITY_NAME` | Package/Identity/Name |
-   | `MSIX_PUBLISHER` | Package/Identity/Publisher (`CN=…`) |
-   | `MSIX_PUBLISHER_DISPLAY_NAME` | Package/Properties/PublisherDisplayName |
-   | `MS_STORE_PRODUCT_ID` | Store ID (12 characters, e.g. `9N…`) |
-
-   Without them the job builds with a test identity that the Store rejects. `MS_STORE_PRODUCT_ID` also turns on the one-time "Also available in the Microsoft Store" banner in the GitHub (NSIS) Windows build, which opens `ms-windows-store://pdp/?productid=<id>`; it stays off while the variable is empty.
-4. Fill in the listing. Privacy policy URL: the website, [awsprofilemanager.shalev396.com](https://awsprofilemanager.shalev396.com). When asked why the app needs `runFullTrust`, answer: "runs the AWS CLI and edits the user's AWS configuration files".
-
-**Each release:** run the workflow, download the `tauri-msix` artifact, and upload the `.msix` to a new submission (**Packages**). Certification usually takes a few days. The MSIX version is the app version plus `.0` (e.g. `2.0.0.0`) and must go up with every submission.
+**Partner Center setup and each release:** [docs/microsoft-store.md](docs/microsoft-store.md) (free account, name, the four repository variables `MSIX_IDENTITY_NAME`, `MSIX_PUBLISHER`, `MSIX_PUBLISHER_DISPLAY_NAME` and `MS_STORE_PRODUCT_ID`, age rating, the `runFullTrust` justification, listing text and screenshots). Once `MS_STORE_PRODUCT_ID` is set, the Windows build from GitHub recommends switching to the Store build (with "Remind me later" and "Don't show again"); set the same id in `web/src/config.ts` to make the website's Windows button install from the Store.
 
 **Testing the package locally** (optional, Windows): build the Store executable, then
 
@@ -122,7 +104,7 @@ Version 2.0 is the same app rebuilt on Tauri (smaller and lighter; see the table
 
 **How you get it.** 1.x updates itself: its updater (electron-updater) reads `latest.yml` / `latest-mac.yml` / `latest-linux.yml` from the GitHub release, and the 2.0 release ships those files pointing at the 2.0 installers (see the disabled release path in `build-tauri.yml`). You can also download 2.0 from the [download page](https://awsprofilemanager.shalev396.com) and run it.
 
-- **Windows:** the 2.0 installer closes 1.x, removes the 1.x installation with its own uninstaller (your data is kept), and moves *Start at login* over if it was on. If 1.x was installed "for all users", its uninstaller needs administrator rights; if that is refused, uninstall 1.x from *Installed apps* yourself. electron-updater cannot install a Store app, so 1.x always updates to the GitHub build; once a Store product id is configured, that build shows a one-time link to the Store listing.
+- **Windows:** the 2.0 installer closes 1.x, removes the 1.x installation with its own uninstaller (your data is kept), and moves *Start at login* over if it was on. If 1.x was installed "for all users", its uninstaller needs administrator rights; if that is refused, uninstall 1.x from *Installed apps* yourself. electron-updater cannot install a Store app, so 1.x always updates to the GitHub build; once a Store product id is configured, that build recommends switching to the Store build.
 - **macOS:** the 1.x updater only accepts 2.0 if it is signed by the same Apple Developer ID team. Otherwise download the `.dmg` and replace the app in *Applications*.
 - **Linux (AppImage):** 1.x replaces its AppImage with the 2.0 one.
 
