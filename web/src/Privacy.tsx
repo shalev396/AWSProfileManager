@@ -2,7 +2,7 @@ const REPO = 'https://github.com/shalev396/AWSProfileManager';
 
 export const PRIVACY_EFFECTIVE_DATE = 'December 11, 2026';
 
-/** The standalone privacy policy at /privacy (also used as the Microsoft Store privacy URL). */
+/** The standalone privacy policy at /legal/privacy (also used as the Microsoft Store privacy URL). */
 export default function Privacy() {
   return (
     <div className="app">

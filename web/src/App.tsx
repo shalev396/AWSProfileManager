@@ -139,7 +139,7 @@ function App() {
             </div>
             <p className="downloads-privacy">
               Free and open source. No account, no analytics, no telemetry:{" "}
-              <a href="/privacy">Privacy Policy</a>
+              <a href="/legal/privacy">Privacy Policy</a>
             </p>
           </div>
         </section>
@@ -199,7 +199,7 @@ function App() {
               own cache, or are encrypted with a key kept in your operating system&apos;s secure
               storage. This
               website uses no cookies or tracking.{" "}
-              <a href="/privacy">Read the full privacy policy</a>.
+              <a href="/legal/privacy">Read the full privacy policy</a>.
             </p>
           </div>
         </section>
@@ -225,7 +225,7 @@ function App() {
               Report Issue
             </a>
             {" · "}
-            <a href="/privacy">Privacy Policy</a>
+            <a href="/legal/privacy">Privacy Policy</a>
           </p>
           <p className="disclaimer">
             Not affiliated with, endorsed by, or sponsored by Amazon Web
