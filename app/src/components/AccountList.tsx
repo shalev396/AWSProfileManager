@@ -244,7 +244,7 @@ const AccountList: React.FC<AccountListProps> = ({
                     <div style={styles.ssoPrimary}>
                       {loginSignedIn ? reauth?.label ?? "Signed in" : "Signed out – Sign in"}
                       {loginSignedIn && account.sessionDurationVerified !== true ? (
-                        <span style={styles.unverifiedMark} aria-label="Session length not verified">
+                        <span style={styles.unverifiedMark} role="img" aria-label="Session length not verified">
                           {" "}
                           <InfoIcon />
                         </span>
@@ -458,7 +458,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   emptySubtext: {
     fontSize: "13px",
-    color: "#9ca3af",
+    color: "#6b7280",
     margin: 0,
   },
   grid: {
@@ -491,7 +491,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: "10px",
     fontWeight: 800,
     letterSpacing: "0.06em",
-    background: "#22c55e",
+    background: "#15803d",
     color: "#fff",
     textTransform: "uppercase",
   },
@@ -614,14 +614,14 @@ const styles: Record<string, React.CSSProperties> = {
     lineHeight: 1.35,
   },
   unverifiedMark: {
-    color: "#94a3b8",
+    color: "#64748b",
     fontWeight: 500,
     cursor: "help",
   },
   ssoHint: {
     marginTop: "4px",
     fontSize: "11px",
-    color: "#64748b",
+    color: "#475569",
     lineHeight: 1.4,
   },
   actions: {

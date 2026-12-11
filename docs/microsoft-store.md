@@ -45,10 +45,13 @@ Partner Center → the app → **Start your submission**. Fill in the sections b
 ### Properties
 
 - Category: **Developer tools**. Subcategory: none.
-- Privacy policy URL: **https://awsprofilemanager.shalev396.com/privacy**
+- Privacy policy URL: **https://awsprofilemanager.shalev396.com/legal/privacy**
 - Website: **https://awsprofilemanager.shalev396.com**
 - Support contact info: **https://github.com/shalev396/AWSProfileManager/issues**
-- Product declarations: tick **"This app has been tested to meet accessibility guidelines"** only if you checked it; leave the others unticked.
+- Product declarations: tick **"This product has been tested to meet accessibility guidelines"**; leave the others unticked. Why it is true:
+  - **Automated, on every pull request:** the **Accessibility (WCAG 2.1 AA)** job in `build-tauri.yml` runs axe-core (rules tagged `wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa`) in Chromium on every app screen and dialog: the profile list (empty, and with AWS sign-in, IAM Identity Center and legacy key accounts), the update, start-at-login and Store recommendation banners, Settings, the add and edit account form (both sign-in methods), the security notice, the confirm dialogs, and both sign-in prompts. It uses the real React UI with the Tauri backend mocked (`app/a11y/`), and also checks the website home page and `/legal/privacy`. Any violation fails the job, so nothing can be merged with one.
+  - **Keyboard, also automated:** every dialog takes focus when it opens, keeps Tab and Shift+Tab inside, closes on Escape (except the IAM Identity Center prompt, which closes when the browser sign-in ends), and gives focus back to the button that opened it.
+  - **Not yet checked by hand:** Windows Narrator and the Windows contrast themes. Before the first submission, spend five minutes on the installed app: turn on Narrator (Ctrl+Win+Enter) and move through the profile list, Settings and the add account form with Tab; then turn on a contrast theme (Settings → Accessibility → Contrast themes) and check every text and button is still visible. Note anything that fails in a GitHub issue.
 
 ### Age ratings (IARC questionnaire)
 

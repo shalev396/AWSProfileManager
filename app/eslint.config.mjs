@@ -6,7 +6,7 @@ import tseslint from 'typescript-eslint';
 import { fileURLToPath } from 'node:url';
 
 /** Node-side TypeScript (build config and tests). The backend is Rust (src-tauri). */
-const nodeTsGlobs = ['vite.config.ts', 'test/**/*.ts'];
+const nodeTsGlobs = ['vite.config.ts', 'playwright.config.ts', 'test/**/*.ts', 'a11y/**/*.ts'];
 
 const sharedRules = {
   '@typescript-eslint/ban-ts-comment': [
@@ -47,6 +47,9 @@ export default tseslint.config(
       'dist',
       'node_modules',
       'src-tauri',
+      'a11y/tauri-mock.js',
+      'test-results',
+      'playwright-report',
       'eslint.config.mjs',
     ],
   },

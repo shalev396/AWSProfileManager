@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
+import { useModal } from "../utils/useModal";
 import type { LegacyKeyAccount } from "../types";
 import { AWS_REGIONS } from "../awsRegions";
 import { LINKS, openLink } from "../links";
@@ -32,6 +33,13 @@ const SecurityNoticeDialog: React.FC<SecurityNoticeDialogProps> = ({
   const [busy, setBusy] = useState<string | null>(null);
   const [messages, setMessages] = useState<Record<string, { kind: "ok" | "err"; text: string }>>({});
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModal(dialogRef, true, () => {
+    if (busy === null) {
+      onClose(dontShowAgain);
+    }
+  });
+
   const regionFor = (a: LegacyKeyAccount) => regions[a.id] ?? a.region;
 
   const run = async (
@@ -58,7 +66,7 @@ const SecurityNoticeDialog: React.FC<SecurityNoticeDialogProps> = ({
   };
 
   return (
-    <div style={styles.backdrop} role="dialog" aria-modal="true" aria-labelledby="sec-title">
+    <div style={styles.backdrop} role="dialog" aria-modal="true" aria-labelledby="sec-title" ref={dialogRef} tabIndex={-1}>
       <div style={styles.card}>
         <h2 id="sec-title" style={styles.title}>
           Same app, safer sign-in

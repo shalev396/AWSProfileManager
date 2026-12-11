@@ -3,7 +3,8 @@
   "compilerOptions": {
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",
     "lib": [
-      "ES2022"
+      "ES2022",
+      "DOM"
     ],
     "types": [
       "node"
@@ -11,7 +12,9 @@
   },
   "include": [
     "vite.config.ts",
-    "test/**/*.ts"
+    "playwright.config.ts",
+    "test/**/*.ts",
+    "a11y/**/*.ts"
   ],
   "exclude": [
     "dist",

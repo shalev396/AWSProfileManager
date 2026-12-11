@@ -205,7 +205,7 @@ const styles: Record<string, React.CSSProperties> = {
   awsHint: {
     margin: "8px 0 0",
     fontSize: "11px",
-    color: "#9ca3af",
+    color: "#6b7280",
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",

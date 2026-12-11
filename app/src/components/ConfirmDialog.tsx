@@ -1,10 +1,16 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 import { registerConfirmHost, type ConfirmRequest } from "../services/confirm";
+import { useModal } from "../utils/useModal";
 
 /** Mount once (in App). */
 export const ConfirmHost: React.FC = () => {
   const [request, setRequest] = useState<ConfirmRequest | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModal(dialogRef, request !== null, () => {
+    request?.resolve(false);
+    setRequest(null);
+  });
 
   useEffect(() => {
     return registerConfirmHost((r) => {
@@ -30,11 +36,8 @@ export const ConfirmHost: React.FC = () => {
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="confirm-title"
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          close(false);
-        }
-      }}
+      ref={dialogRef}
+      tabIndex={-1}
     >
       <div style={styles.card}>
         <h2 id="confirm-title" style={styles.title}>

@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
+import { useModal } from "../utils/useModal";
 import type { Account, AccountFormData, AuthType } from "../types";
 import { AWS_REGIONS } from "../awsRegions";
 import { accountClient } from "../services/accountClient";
@@ -95,6 +96,8 @@ const AccountForm: React.FC<AccountFormProps> = ({
   }, [mode, account?.id]);
 
   const [formError, setFormError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModal(dialogRef, true, onCancel);
   const [submitting, setSubmitting] = useState(false);
 
   const handleChange = (
@@ -197,12 +200,19 @@ const AccountForm: React.FC<AccountFormProps> = ({
 
   return (
     <div style={styles.overlay}>
-      <div style={styles.modal}>
+      <div
+        style={styles.modal}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="account-form-title"
+        ref={dialogRef}
+        tabIndex={-1}
+      >
         <div style={styles.header}>
-          <h2 style={styles.title}>
+          <h2 id="account-form-title" style={styles.title}>
             {mode === "add" ? "Add Account" : "Edit Account"}
           </h2>
-          <button type="button" style={styles.closeButton} onClick={onCancel}>
+          <button type="button" style={styles.closeButton} onClick={onCancel} aria-label="Close">
             ×
           </button>
         </div>
@@ -271,11 +281,12 @@ const AccountForm: React.FC<AccountFormProps> = ({
           )}
 
           <div style={styles.formGroup}>
-            <label style={styles.label}>
+            <label style={styles.label} htmlFor="acct-profileName">
               Profile Name <span style={styles.required}>*</span>
             </label>
             <input
               type="text"
+              id="acct-profileName"
               name="profileName"
               value={formData.profileName}
               onChange={handleChange}
@@ -289,9 +300,10 @@ const AccountForm: React.FC<AccountFormProps> = ({
           </div>
 
           <div style={styles.formGroup}>
-            <label style={styles.label}>Display Name</label>
+            <label style={styles.label} htmlFor="acct-displayName">Display Name</label>
             <input
               type="text"
+              id="acct-displayName"
               name="displayName"
               value={formData.displayName}
               onChange={handleChange}
@@ -303,11 +315,12 @@ const AccountForm: React.FC<AccountFormProps> = ({
           {isSso && (
             <>
               <div style={styles.formGroup}>
-                <label style={styles.label}>
+                <label style={styles.label} htmlFor="acct-ssoStartUrl">
                   SSO Start URL <span style={styles.required}>*</span>
                 </label>
                 <input
                   type="text"
+                  id="acct-ssoStartUrl"
                   name="ssoStartUrl"
                   value={formData.ssoStartUrl || ""}
                   onChange={handleChange}
@@ -317,11 +330,12 @@ const AccountForm: React.FC<AccountFormProps> = ({
               </div>
 
               <div style={styles.formGroup}>
-                <label style={styles.label}>
+                <label style={styles.label} htmlFor="acct-ssoAccountId">
                   SSO Account ID <span style={styles.required}>*</span>
                 </label>
                 <input
                   type="text"
+                  id="acct-ssoAccountId"
                   name="ssoAccountId"
                   value={formData.ssoAccountId || ""}
                   onChange={handleChange}
@@ -331,11 +345,12 @@ const AccountForm: React.FC<AccountFormProps> = ({
               </div>
 
               <div style={styles.formGroup}>
-                <label style={styles.label}>
+                <label style={styles.label} htmlFor="acct-ssoRoleName">
                   SSO Role Name <span style={styles.required}>*</span>
                 </label>
                 <input
                   type="text"
+                  id="acct-ssoRoleName"
                   name="ssoRoleName"
                   value={formData.ssoRoleName || ""}
                   onChange={handleChange}
@@ -346,8 +361,9 @@ const AccountForm: React.FC<AccountFormProps> = ({
 
               <div style={styles.formRow}>
                 <div style={styles.formGroup}>
-                  <label style={styles.label}>SSO Region</label>
+                  <label style={styles.label} htmlFor="acct-ssoRegion">SSO Region</label>
                   <select
+                    id="acct-ssoRegion"
                     name="ssoRegion"
                     value={formData.ssoRegion || formData.region}
                     onChange={handleChange}
@@ -362,9 +378,10 @@ const AccountForm: React.FC<AccountFormProps> = ({
                 </div>
 
                 <div style={styles.formGroup}>
-                  <label style={styles.label}>SSO Session Name</label>
+                  <label style={styles.label} htmlFor="acct-ssoSessionName">SSO Session Name</label>
                   <input
                     type="text"
+                    id="acct-ssoSessionName"
                     name="ssoSessionName"
                     value={formData.ssoSessionName || ""}
                     onChange={handleChange}
@@ -383,10 +400,11 @@ const AccountForm: React.FC<AccountFormProps> = ({
 
           <div style={styles.formRow}>
             <div style={styles.formGroup}>
-              <label style={styles.label}>
+              <label style={styles.label} htmlFor="acct-region">
                 Region {isLogin && <span style={styles.required}>*</span>}
               </label>
               <select
+                id="acct-region"
                 name="region"
                 value={formData.region}
                 onChange={handleChange}
@@ -404,8 +422,9 @@ const AccountForm: React.FC<AccountFormProps> = ({
             </div>
 
             <div style={styles.formGroup}>
-              <label style={styles.label}>Output</label>
+              <label style={styles.label} htmlFor="acct-output">Output</label>
               <select
+                id="acct-output"
                 name="output"
                 value={formData.output}
                 onChange={handleChange}
@@ -419,10 +438,11 @@ const AccountForm: React.FC<AccountFormProps> = ({
           </div>
 
           <div style={styles.formGroup}>
-            <label style={styles.label}>Logo</label>
+            <label style={styles.label} htmlFor="acct-logoPath">Logo</label>
             <div style={styles.fileInput}>
               <input
                 type="text"
+                id="acct-logoPath"
                 name="logoPath"
                 value={formData.logoPath}
                 readOnly

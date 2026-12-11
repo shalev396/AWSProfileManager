@@ -12,7 +12,8 @@
     "typecheck": "tsc -b",
     "lint": "eslint . --max-warnings 0",
     "test": "node --import tsx --test \"test/**/*.test.ts\"",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test:a11y": "playwright test"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",
@@ -20,7 +21,9 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@eslint/js": "^9.39.1",
+    "@playwright/test": "^1.66.0",
     "@tauri-apps/cli": "^2.9.0",
     "@types/node": "^24.10.9",
     "@types/react": "^18.3.12",

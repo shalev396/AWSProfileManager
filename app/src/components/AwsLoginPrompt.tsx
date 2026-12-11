@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
+import { useModal } from "../utils/useModal";
 import { api } from "../services/api";
 
 interface AwsLoginPromptProps {
@@ -27,6 +28,8 @@ const AwsLoginPrompt: React.FC<AwsLoginPromptProps> = ({
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModal(dialogRef, true, onCancel);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -50,7 +53,7 @@ const AwsLoginPrompt: React.FC<AwsLoginPromptProps> = ({
   };
 
   return (
-    <div style={styles.backdrop} role="dialog" aria-modal="true" aria-labelledby="aws-login-title">
+    <div style={styles.backdrop} role="dialog" aria-modal="true" aria-labelledby="aws-login-title" ref={dialogRef} tabIndex={-1}>
       <div style={styles.card}>
         <h2 id="aws-login-title" style={styles.title}>
           Sign in to AWS

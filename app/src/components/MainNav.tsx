@@ -72,7 +72,7 @@ const styles: Record<string, React.CSSProperties> = {
   tab: {
     border: "none",
     background: purple.tabIdleBg,
-    color: purple.muted,
+    color: "#4b5563",
     padding: "8px 18px",
     fontSize: "13px",
     fontWeight: 600,

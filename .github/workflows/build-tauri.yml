@@ -75,6 +75,45 @@ jobs:
           cargo clippy --all-targets --features store -- -D warnings
           cargo test
 
+  # WCAG 2.1 A/AA checks (axe-core in Chromium) on every app screen and dialog, with the Tauri
+  # backend mocked (app/a11y/tauri-mock.js), plus the website. Any violation fails the job.
+  a11y:
+    name: Accessibility (WCAG 2.1 AA)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            app/package-lock.json
+            web/package-lock.json
+
+      - name: Build the app UI and the website
+        run: |
+          npm ci --prefix app
+          npm ci --prefix web
+          npm run build --prefix app
+          npm run build --prefix web
+
+      - name: Install Chromium
+        working-directory: app
+        run: npx playwright install --with-deps chromium
+
+      - name: Run axe and keyboard checks
+        working-directory: app
+        run: npm run test:a11y
+
+      - name: Upload the failure report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a11y-report
+          path: app/test-results
+          if-no-files-found: ignore
+
   build:
     name: Build (${{ matrix.name }})
     needs: check

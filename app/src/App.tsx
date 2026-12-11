@@ -931,10 +931,9 @@ const styles = {
   statusRight: {
     flexShrink: 0,
     fontWeight: 600,
-    color: "#9ca3af",
+    color: "#6b7280",
   } as React.CSSProperties,
   disclaimer: {
-    opacity: 0.6,
     fontWeight: 400,
   } as React.CSSProperties,
   settingsLoading: {

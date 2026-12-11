@@ -1,4 +1,5 @@
-import React from "react";
+import React, { useRef } from "react";
+import { useModal } from "../utils/useModal";
 
 interface SsoLoginPromptProps {
   accountLabel: string;
@@ -21,8 +22,19 @@ const SsoLoginPrompt: React.FC<SsoLoginPromptProps> = ({
   accountLabel,
   userCode,
   verificationUri,
-}) => (
-  <div style={styles.backdrop} role="dialog" aria-modal="true" aria-labelledby="sso-title">
+}) => {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  // No Escape: the sign-in finishes or fails in the browser; the dialog closes with it.
+  useModal(dialogRef, true);
+  return (
+  <div
+    style={styles.backdrop}
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="sso-title"
+    ref={dialogRef}
+    tabIndex={-1}
+  >
     <div style={styles.card}>
       <h2 id="sso-title" style={styles.title}>
         Sign in with AWS
@@ -49,7 +61,8 @@ const SsoLoginPrompt: React.FC<SsoLoginPromptProps> = ({
       <p style={styles.waiting}>Waiting for you to finish in the browser…</p>
     </div>
   </div>
-);
+  );
+};
 
 const styles: Record<string, React.CSSProperties> = {
   backdrop: {
