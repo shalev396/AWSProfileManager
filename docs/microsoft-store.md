@@ -131,35 +131,16 @@ Use made-up account names (Development, Staging, Production) and no real account
 
 **Submit for certification**. Certification usually takes **1 to 3 business days** (sometimes longer for a first submission or a restricted capability). You get an email; failures come with a report saying what to fix. After it passes, the listing goes live within a few hours.
 
-## 5. Each new release (automatic)
+## 5. Each new release (manual Store upload)
 
-The **first** submission is done by hand (step 4): the Store submission API can only update an app that already has a published submission. After that first submission is published, every merge to `main` submits the new version automatically.
+CI builds the Store package on every release but does not upload it. The Store submission API needs a Microsoft Entra app, and Microsoft supports that only for **Company** developer accounts; this app is published from an **Individual** account (personal Microsoft account), which cannot create one ([account types](https://learn.microsoft.com/windows/apps/publish/partner-center/open-a-developer-account)). If the app ever moves to a Company account, the Store API route becomes possible again.
 
-`release.yml` publishes the GitHub release, then its **Submit to the Microsoft Store** job uploads `AWS-Profile-Manager.msix` with the Microsoft Store Developer CLI (`msstore publish --replacePackages`). That creates a new submission from the last published one (listing, pricing and age rating are kept), swaps in the new package and submits it for certification. The MSIX version is `<release version>.0`, so it always rises with the tag.
+For each release (about 2 minutes):
 
-The job is skipped (not failed) until all of these are set. If the Store rejects a submission, only that job fails, loudly; the GitHub release stays published. Fix the cause and use **Re-run failed jobs** on that run.
-
-### Create the Microsoft Entra app (once)
-
-1. Partner Center → gear icon → **Account settings** → **User management** → **Microsoft Entra applications** (if asked, first link or create the Microsoft Entra tenant: **Account settings** → **Tenants**).
-2. **Create Microsoft Entra application** → name it e.g. `aws-profile-manager-ci` → give it the **Manager** role (or **Developer**) → **Save**.
-3. Open the new app: copy its **Client ID**. Under **Keys**, **Add new key**, and copy the key at once (it is shown only once; it expires, by default after 1 year, so renew it before then).
-4. The **Tenant ID** is on the same page (or **Account settings** → **Tenants**). The **Seller ID** is in **Account settings** → **Legal info** → **Developer** tab.
-
-### GitHub settings
-
-Repository → **Settings → Secrets and variables → Actions**:
-
-| Kind | Name | Value |
-| --- | --- | --- |
-| Secret | `MS_STORE_TENANT_ID` | Tenant ID |
-| Secret | `MS_STORE_SELLER_ID` | Seller ID |
-| Secret | `MS_STORE_CLIENT_ID` | Client ID of the Entra app |
-| Secret | `MS_STORE_CLIENT_SECRET` | The key from step 3 |
-| Variable | `MS_STORE_PRODUCT_ID` | Store ID (step 3 of the setup above) |
-| Variable | `MSIX_IDENTITY_NAME` (+ `MSIX_PUBLISHER`, `MSIX_PUBLISHER_DISPLAY_NAME`) | Product identity (step 3); without them no MSIX is built |
-
-To submit by hand instead (for example to change the listing at the same time): Partner Center → the app → **Update** → **Packages**: remove the old package, add the new `.msix` from the run's **tauri-msix** artifact → update **What's new** → **Submit for certification**. Don't do both for one version.
+1. GitHub → **Actions** → the **Release** run for the new version → download the **tauri-msix** artifact and unzip it (`AWS-Profile-Manager.msix`). The run summary links to it. Artifacts are kept for 90 days.
+2. Partner Center → the app → **Update** (or **Start update**) → **Packages**: remove the old package and add the new `.msix`. Its version is `<release version>.0`, so it is always higher than the last one.
+3. **Store listings** → **What's new in this version**: paste the release notes (optional).
+4. **Submit for certification**.
 
 Store installs update themselves after the new version passes certification.
 

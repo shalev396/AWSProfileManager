@@ -228,6 +228,7 @@ const AccountForm: React.FC<AccountFormProps> = ({
             <div style={styles.authToggle}>
               <button
                 type="button"
+                aria-pressed={isLogin}
                 style={{
                   ...styles.authToggleBtn,
                   ...(isLogin ? styles.authToggleBtnActive : {}),
@@ -242,6 +243,7 @@ const AccountForm: React.FC<AccountFormProps> = ({
               </button>
               <button
                 type="button"
+                aria-pressed={isSso}
                 style={{
                   ...styles.authToggleBtn,
                   ...(isSso ? styles.authToggleBtnActiveSso : {}),
