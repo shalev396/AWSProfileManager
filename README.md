@@ -78,6 +78,13 @@ The app follows AWS security best practice: **it does not accept or store long-l
 
 AWS sign-in credentials last **15 minutes** and are refreshed automatically for up to **12 hours** (the console session duration). After that, sign in again.
 
+### Time until re-authentication
+
+Each signed-in card shows **"Signed in · re-authenticate in 9h 41m"**, updated every minute. Under 30 minutes it turns amber; when the time is up it shows **"Signed out – Sign in"**. The tray menu shows the same countdown under the active profile.
+
+- **AWS sign-in:** the AWS CLI cache (`<login cache dir>/<sha256(login_session)>.json`) stores `accessToken.expiresAt`, which is only the 15-minute expiry of the current credentials, plus `refreshToken`, `idToken`, `clientId` and `dpopKey`. It has **no field for when the session ends**: the service simply rejects the refresh token (`TOKEN_EXPIRED`) once the session is over. So the app shows an **estimate** (marked with `~`): the time of your last browser sign-in plus 12 hours. The sign-in time is taken from the `idToken` (`auth_time`, else `iat`; refreshes do not rewrite it), else from when the cache file was created (the CLI rewrites the file in place, so refreshes do not change that), else from its modification time. If your account's session is shorter than 12 hours, you will have to sign in earlier than shown.
+- **IAM Identity Center:** the `expiresAt` of the stored SSO access token. The app refreshes it with the refresh token when you switch, where it can.
+
 ### Requirements for AWS sign-in
 
 - **AWS CLI v2, version 2.32.0 or newer** ([install / update](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)). The app runs `aws --version` and shows install guidance if the CLI is missing or too old.
@@ -103,10 +110,13 @@ See the AWS docs: [Sign in with `aws login`](https://docs.aws.amazon.com/cli/lat
 
 A signed-out AWS sign-in profile cannot be activated until you sign in (the app offers **Sign in and switch**).
 
+If you set `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE` or `AWS_LOGIN_CACHE_DIRECTORY`, the app uses the same files as the AWS CLI.
+
 ### Signing out
 
 - **Sign out** on a card: AWS sign-in runs `aws logout --profile <name>` (and deletes the cache file directly if the CLI is gone). IAM Identity Center deletes the app's stored tokens and the `~/.aws/sso/cache` file the app wrote.
 - **Sign out of everything** (profiles toolbar or Settings): `aws logout --all` plus every IAM Identity Center profile. Note that `aws logout --all` signs out *every* `aws login` profile on this computer, including ones the app does not manage.
+- **Delete** on a card: after a confirmation, signs the profile out (as above) and removes it from the app and from `~/.aws/config`.
 - **Settings → Sign out when the app quits** (off by default): signs out of all profiles when the app quits.
 
 Tools that already loaded a credential can keep using it until it expires (15 minutes for AWS sign-in).
@@ -115,13 +125,13 @@ Tools that already loaded a credential can keep using it until it expires (15 mi
 
 Earlier versions stored IAM access keys (encrypted in the app database) and wrote them to `~/.aws/credentials` when a profile was active. After updating:
 
-1. A **security notice** appears on first launch. It lists every profile that still has an access key.
+1. A **security notice** appears on every launch until you tick **Don't show this again**. It explains the change in plain words and lists every profile that still has an access key.
 2. Existing key profiles become read-only **legacy** entries. They cannot be edited or activated (also not from the tray).
 3. For each one you can:
    - **Convert to AWS sign-in**: removes the key from this computer (as below), turns the same profile (name, display name, logo) into an AWS sign-in profile and starts `aws login`.
    - **Remove keys from this computer**: after a confirmation, deletes the encrypted key from the app database, removes the profile's key fields from `~/.aws/credentials` and `~/.aws/config`, removes `[default]` if it holds the same key ID, and scrubs those values from the `.bak` / `.tmp` files earlier versions left next to them.
    - **Open AWS console to deactivate the key**: opens [IAM → Security credentials](https://console.aws.amazon.com/iam/home#/security_credentials).
-4. You can reopen this list at any time from **Settings → Legacy access keys**.
+4. You can reopen the notice at any time from **Settings → Legacy access keys**.
 
 ### Deleting old keys properly
 

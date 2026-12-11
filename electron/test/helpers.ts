@@ -14,10 +14,14 @@ export function useTempHome(): { home: string; aws: string; restore: () => void 
     HOME: process.env.HOME,
     USERPROFILE: process.env.USERPROFILE,
     AWS_LOGIN_CACHE_DIRECTORY: process.env.AWS_LOGIN_CACHE_DIRECTORY,
+    AWS_CONFIG_FILE: process.env.AWS_CONFIG_FILE,
+    AWS_SHARED_CREDENTIALS_FILE: process.env.AWS_SHARED_CREDENTIALS_FILE,
   };
   process.env.HOME = home;
   process.env.USERPROFILE = home;
   delete process.env.AWS_LOGIN_CACHE_DIRECTORY;
+  delete process.env.AWS_CONFIG_FILE;
+  delete process.env.AWS_SHARED_CREDENTIALS_FILE;
   return {
     home,
     aws,
