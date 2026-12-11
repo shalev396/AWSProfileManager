@@ -14,6 +14,8 @@ mod secrets;
 mod security;
 mod session_duration;
 mod sso;
+#[cfg(all(windows, feature = "store"))]
+mod startup_task;
 mod time;
 mod tray;
 
@@ -125,7 +127,8 @@ fn apply_autostart_marker(app: &AppHandle, data_dir: &Path) {
         return;
     }
     let _ = std::fs::remove_file(&marker);
-    if cfg!(debug_assertions) {
+    // The Store build never comes from the NSIS installer that writes the marker.
+    if cfg!(debug_assertions) || cfg!(feature = "store") {
         return;
     }
     match app.autolaunch().enable() {
@@ -141,9 +144,10 @@ fn apply_autostart_marker(app: &AppHandle, data_dir: &Path) {
 
 /// Signed updates (tauri-plugin-updater verifies every download against the minisign public key
 /// in tauri.conf.json). Disabled until a real key is configured. A found update is offered in
-/// the window (`app:updateAvailable`); nothing is installed until the user asks.
+/// the window (`app:updateAvailable`); nothing is installed until the user asks. The Store build
+/// never updates itself (Store policy; the Store updates it).
 fn check_for_updates(app: &AppHandle) {
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) || cfg!(feature = "store") {
         return;
     }
     let configured = app
@@ -199,6 +203,16 @@ pub async fn install_pending_update(app: &AppHandle) -> Res<()> {
     app.restart();
 }
 
+#[cfg(all(windows, feature = "store"))]
+fn launched_by_startup_task() -> bool {
+    startup_task::launched_at_login()
+}
+
+#[cfg(not(all(windows, feature = "store")))]
+fn launched_by_startup_task() -> bool {
+    false
+}
+
 fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = data_dir(app);
     if let Some(electron_dir) = electron_data_dir(app) {
@@ -237,7 +251,8 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         pending_update: Mutex::new(None),
     });
 
-    let start_hidden = std::env::args().any(|a| a == "--hidden");
+    // Started at login: by the autostart entry (`--hidden`) or, in the Store build, the StartupTask.
+    let start_hidden = std::env::args().any(|a| a == "--hidden") || launched_by_startup_task();
     create_main_window(app, !start_hidden)?;
     if let Err(e) = tray::create(app) {
         log::warn!("[tray] unavailable: {e}");
@@ -260,7 +275,7 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // Must be first: a second launch focuses the running instance instead.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             tray::show_main_window(app);
@@ -279,8 +294,10 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_opener::init());
+    #[cfg(not(feature = "store"))]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    let app = builder
         .setup(|app| setup(app.handle()))
         .invoke_handler(tauri::generate_handler![
             commands::accounts_list,
@@ -318,6 +335,7 @@ pub fn run() {
             commands::app_get_app_icon_data_url,
             commands::app_open_external,
             commands::app_install_update,
+            commands::app_store_link,
         ])
         .build(tauri::generate_context!())
         .expect("error while building the app");

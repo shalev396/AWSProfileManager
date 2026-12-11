@@ -11,7 +11,6 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -555,29 +554,52 @@ fn os_controls_launch_at_login() -> bool {
     !cfg!(debug_assertions)
 }
 
+/// The OS start-up entry: the StartupTask declared in the MSIX manifest for the Store build, the
+/// registry Run key / LaunchAgent / XDG autostart entry otherwise.
+#[cfg(all(windows, feature = "store"))]
+fn os_launch_at_login(_app: &AppHandle) -> Res<bool> {
+    crate::startup_task::is_enabled()
+}
+
+#[cfg(all(windows, feature = "store"))]
+fn set_os_launch_at_login(_app: &AppHandle, enabled: bool) -> Res<()> {
+    crate::startup_task::set_enabled(enabled)
+}
+
+#[cfg(not(all(windows, feature = "store")))]
+fn os_launch_at_login(app: &AppHandle) -> Res<bool> {
+    use tauri_plugin_autostart::ManagerExt as _;
+    app.autolaunch().is_enabled().map_err(|e| e.to_string())
+}
+
+#[cfg(not(all(windows, feature = "store")))]
+fn set_os_launch_at_login(app: &AppHandle, enabled: bool) -> Res<()> {
+    use tauri_plugin_autostart::ManagerExt as _;
+    let autolaunch = app.autolaunch();
+    if enabled {
+        autolaunch.enable()
+    } else {
+        autolaunch.disable()
+    }
+    .map_err(|e| e.to_string())
+}
+
 /// Any explicit choice also answers the first-run "start at login?" question.
-pub fn set_launch_at_login(app: &AppHandle, data_dir: &std::path::Path, enabled: bool) {
+pub fn set_launch_at_login(app: &AppHandle, data_dir: &std::path::Path, enabled: bool) -> Res<()> {
     prefs::update(data_dir, |p| {
         p.open_at_login = enabled;
         p.open_at_login_prompt_completed = true;
     });
     if os_controls_launch_at_login() {
-        let autolaunch = app.autolaunch();
-        let r = if enabled {
-            autolaunch.enable()
-        } else {
-            autolaunch.disable()
-        };
-        if let Err(e) = r {
-            log::warn!("[autostart] {e}");
-        }
+        set_os_launch_at_login(app, enabled).inspect_err(|e| log::warn!("[autostart] {e}"))?;
     }
+    Ok(())
 }
 
 #[tauri::command]
 pub fn app_get_launch_at_login(app: AppHandle, state: State<'_, AppState>) -> Value {
     let open_at_login = if os_controls_launch_at_login() {
-        app.autolaunch().is_enabled().unwrap_or(false)
+        os_launch_at_login(&app).unwrap_or(false)
     } else {
         prefs::load(&state.data_dir).open_at_login
     };
@@ -591,8 +613,7 @@ pub fn app_get_launch_at_login(app: AppHandle, state: State<'_, AppState>) -> Va
 
 #[tauri::command]
 pub fn app_set_launch_at_login(app: AppHandle, state: State<'_, AppState>, enabled: bool) -> Value {
-    set_launch_at_login(&app, &state.data_dir, enabled);
-    ok()
+    set_launch_at_login(&app, &state.data_dir, enabled).map_or_else(fail, |()| ok())
 }
 
 /// Downloads, installs and restarts into the update announced by `app:updateAvailable`.
@@ -603,9 +624,51 @@ pub async fn app_install_update(app: AppHandle) -> Result<Value, ()> {
         .map_or_else(fail, |()| ok()))
 }
 
+/// Microsoft Store product id from Partner Center, baked in at build time
+/// (`APM_MS_STORE_PRODUCT_ID`, repository variable `MS_STORE_PRODUCT_ID` in CI). Unset: no link.
+const STORE_PRODUCT_ID: Option<&str> = option_env!("APM_MS_STORE_PRODUCT_ID");
+
+/// Store product ids are 12 letters and digits (e.g. 9NBLGGH4R32N).
+fn store_page_url(product_id: &str) -> Option<String> {
+    let id = product_id.trim();
+    (id.len() == 12 && id.chars().all(|c| c.is_ascii_alphanumeric()))
+        .then(|| format!("ms-windows-store://pdp/?productid={id}"))
+}
+
+/// The one-time "Also available in the Microsoft Store" link, offered only by the Windows build
+/// from GitHub (the 1.x update path) once a product id is configured.
+fn store_link() -> Option<String> {
+    if cfg!(feature = "store") || !cfg!(windows) {
+        return None;
+    }
+    STORE_PRODUCT_ID.and_then(store_page_url)
+}
+
 #[tauri::command]
-pub fn app_get_app_version(app: AppHandle) -> Value {
-    json!({ "version": app.package_info().version.to_string() })
+pub fn app_get_app_version(app: AppHandle, state: State<'_, AppState>) -> Value {
+    let store_link_offered = state
+        .svc
+        .db(|c| Ok(db::get_bool_setting(c, db::SETTING_STORE_LINK_OFFERED)))
+        .unwrap_or(true);
+    json!({
+        "version": app.package_info().version.to_string(),
+        "store": cfg!(feature = "store"),
+        "storeLink": store_link().is_some() && !store_link_offered,
+    })
+}
+
+/// Answers the Store link: opens the Store page when `open`; never offered again either way.
+#[tauri::command]
+pub fn app_store_link(app: AppHandle, state: State<'_, AppState>, open: bool) -> Value {
+    let _ = state
+        .svc
+        .db(|c| db::set_bool_setting(c, db::SETTING_STORE_LINK_OFFERED, true));
+    match store_link() {
+        Some(url) if open => {
+            json!({ "success": app.opener().open_url(&url, None::<&str>).is_ok() })
+        }
+        _ => ok(),
+    }
 }
 
 #[tauri::command]
@@ -623,4 +686,26 @@ pub fn app_open_external(app: AppHandle, url: String) -> Value {
     }
     let opened = app.opener().open_url(&url, None::<&str>).is_ok();
     json!({ "success": opened })
+}
+
+#[cfg(test)]
+mod store_link_tests {
+    use super::store_page_url;
+
+    #[test]
+    fn builds_store_page_url_only_for_valid_product_ids() {
+        assert_eq!(
+            store_page_url(" 9NBLGGH4R32N ").as_deref(),
+            Some("ms-windows-store://pdp/?productid=9NBLGGH4R32N")
+        );
+        for bad in [
+            "",
+            "REPLACE",
+            "9NBLGGH4R32N1",
+            "9NBLGGH4R32&",
+            "9nbl/gh4r32n",
+        ] {
+            assert_eq!(store_page_url(bad), None, "{bad}");
+        }
+    }
 }
