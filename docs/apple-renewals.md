@@ -36,7 +36,7 @@ Short version. Full details: [macos-signing-and-notarization.md](macos-signing-a
 - Run the "Build Tauri App" workflow (`gh workflow run build-tauri.yml`)
 - `gh run watch`
 - macOS job: "Import Apple signing certificate" shows `1 valid identities found`
-- The tauri-action log shows the notarization succeeded
+- The "Build the app" step log shows the notarization succeeded
 - "Verify macOS signature and notarization" passes
 
 ## 6. Cleanup and reminders

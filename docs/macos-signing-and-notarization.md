@@ -75,7 +75,7 @@ xcrun notarytool history --apple-id <apple id> --password <app-specific password
 ## How CI signs
 
 1. **Import Apple signing certificate** decodes `APPLE_CERTIFICATE` into its own keychain and sets the key partition list (a temporary keychain that is unlocked with the `.p12` password is rejected by macOS 26+). It then sets `APPLE_SIGNING_IDENTITY` for the build.
-2. **Build with tauri-action** signs with that keychain identity and notarizes using `APPLE_ID`, `APPLE_PASSWORD` (from the `APPLE_APP_SPECIFIC_PASSWORD` secret) and `APPLE_TEAM_ID`.
+2. **`npx tauri build`** signs with that keychain identity and notarizes using `APPLE_ID`, `APPLE_PASSWORD` (from the `APPLE_APP_SPECIFIC_PASSWORD` secret) and `APPLE_TEAM_ID`.
 3. **Verify macOS signature and notarization** runs `codesign`, `spctl` and `stapler validate` on the built app.
 
 The 2.x app must be signed by the same team as 1.x: the 1.x auto-updater (Squirrel.Mac) refuses an update whose signature does not match the installed app.

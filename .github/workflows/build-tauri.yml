@@ -38,13 +38,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+      # Plain rustup (preinstalled on GitHub runners): the repository only allows GitHub-owned and
+      # verified actions.
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal -c clippy,rustfmt && rustup default stable
 
-      - uses: swatinem/rust-cache@v2
+      - name: Cache Cargo downloads
+        uses: actions/cache@v4
         with:
-          workspaces: app/src-tauri
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-check-${{ runner.os }}-${{ hashFiles('app/src-tauri/Cargo.lock') }}
 
       - uses: actions/setup-node@v4
         with:
@@ -98,13 +104,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          if [ "$RUNNER_OS" = macOS ]; then rustup target add aarch64-apple-darwin x86_64-apple-darwin; fi
 
-      - uses: swatinem/rust-cache@v2
+      - name: Cache Cargo downloads
+        uses: actions/cache@v4
         with:
-          workspaces: app/src-tauri
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-build-${{ runner.os }}-${{ hashFiles('app/src-tauri/Cargo.lock') }}
 
       - uses: actions/setup-node@v4
         with:
@@ -157,13 +171,15 @@ jobs:
       # Same secrets as 1.x (build-electron.yml): APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD (passed as
       # APPLE_PASSWORD, the name Tauri reads) and APPLE_TEAM_ID; the identity is the 1.x CSC_NAME
       # with the "Developer ID Application:" prefix Tauri expects.
-      # The certificate itself is not passed to tauri-action: the identity comes from the keychain
+      # The certificate itself is not passed to the build step: the identity comes from the keychain
       # imported above (APPLE_SIGNING_IDENTITY). Tauri notarizes with APPLE_ID /
       # APPLE_PASSWORD (app-specific password) / APPLE_TEAM_ID when they are set.
-      - name: Build with tauri-action
-        uses: tauri-apps/tauri-action@v0
+      # The GitHub flavour (no `store` feature). Without the updater key (e.g. a pull request from a
+      # fork) the updater artifacts are skipped; a release build needs the key.
+      - name: Build the app
+        working-directory: app
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -172,14 +188,10 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # Windows (GitHub build): the switch-to-the-Store recommendation. Off while unset.
           APM_MS_STORE_PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID }}
-        with:
-          projectPath: app
-          tauriScript: npx tauri
-          # The GitHub flavour (no `store` feature). Without the updater key (e.g. a pull request
-          # from a fork) the updater artifacts are skipped; a release build needs the key.
-          args: >-
-            ${{ matrix.args }}
-            ${{ (env.HAS_UPDATER_KEY != 'true' && !inputs.release) && format('--config {0}/app/src-tauri/tauri.no-updater.conf.json', github.workspace) || '' }}
+          NO_UPDATER_CONFIG: ${{ (env.HAS_UPDATER_KEY != 'true' && !inputs.release) && '--config src-tauri/tauri.no-updater.conf.json' || '' }}
+        run: |
+          # shellcheck disable=SC2086 # both expand to zero or more separate arguments
+          npx tauri build ${{ matrix.args }} $NO_UPDATER_CONFIG --ci
 
       - name: Verify macOS signature and notarization
         if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
@@ -291,12 +303,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
 
-      - uses: swatinem/rust-cache@v2
+      - name: Cache Cargo downloads
+        uses: actions/cache@v4
         with:
-          workspaces: app/src-tauri
-          key: store
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-store-${{ runner.os }}-${{ hashFiles('app/src-tauri/Cargo.lock') }}
 
       - uses: actions/setup-node@v4
         with:
