@@ -1,19 +1,30 @@
 name: Build Tauri App
 
-# Builds, lints and tests the app on Windows, Linux and macOS. Never publishes a release; the
-# disabled release path is described at the end of this file.
+# Lints, tests and builds the app on Windows, Linux and macOS. Runs for pull requests to main and
+# by hand, and never publishes anything (read-only token). release.yml calls it with a version and
+# then publishes the `release-assets` artifact it produces.
 on:
-  workflow_dispatch:
-  push:
+  pull_request:
     branches:
-      - feat/tauri
+      - main
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: Version to build (x.y.z); empty keeps app/package.json
+        type: string
+        default: ""
+      release:
+        description: Release build (updater signing key required)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: build-tauri-${{ github.ref }}
-  cancel-in-progress: true
+  group: build-tauri-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
@@ -77,6 +88,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
+      HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -104,6 +116,20 @@ jobs:
         working-directory: app
         run: npm ci
 
+      - name: Set the release version
+        if: inputs.version != ''
+        working-directory: app
+        shell: bash
+        run: npm pkg set "version=${{ inputs.version }}"
+
+      # 1.x macOS installs only accept an update signed by the same Developer ID team, so a release
+      # is never built unsigned.
+      - name: Require Apple signing for releases
+        if: runner.os == 'macOS' && inputs.release && env.HAS_APPLE_CERT != 'true'
+        run: |
+          echo "::error::A release needs the APPLE_CERTIFICATE secrets (macOS signing)"
+          exit 1
+
       # Same approach as the 1.x release workflow: import the Developer ID certificate into our own
       # keychain (macOS 26+ rejects the temporary-keychain flow). Skipped when the secret is absent.
       # See docs/macos-signing-and-notarization.md.
@@ -122,6 +148,7 @@ jobs:
           security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$APPLE_CERTIFICATE_PASSWORD" \
             -T /usr/bin/codesign -T /usr/bin/productbuild
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          # shellcheck disable=SC2046 # one argument per existing keychain, as in 1.x
           security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
           rm "$RUNNER_TEMP/cert.p12"
           security find-identity -v -p codesigning "$KEYCHAIN"
@@ -140,15 +167,19 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          # Optional: signs updater artifacts once an updater key exists (see README).
+          # Signs the updater artifacts (bundle.createUpdaterArtifacts); see docs/signing-keys.md.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # Windows: the one-time "Also available in the Microsoft Store" link. Off while unset.
+          # Windows (GitHub build): the switch-to-the-Store recommendation. Off while unset.
           APM_MS_STORE_PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID }}
         with:
           projectPath: app
           tauriScript: npx tauri
-          args: ${{ matrix.args }}
+          # The GitHub flavour (no `store` feature). Without the updater key (e.g. a pull request
+          # from a fork) the updater artifacts are skipped; a release build needs the key.
+          args: >-
+            ${{ matrix.args }}
+            ${{ (env.HAS_UPDATER_KEY != 'true' && !inputs.release) && format('--config {0}/app/src-tauri/tauri.no-updater.conf.json', github.workspace) || '' }}
 
       - name: Verify macOS signature and notarization
         if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
@@ -160,27 +191,38 @@ jobs:
           spctl -a -vvv -t exec "$APP"
           xcrun stapler validate "$APP"
 
-      # The release assets: the 2.x bundles under the 1.x asset names (what 1.x installs download
-      # to update themselves) plus electron-updater manifests, and the Linux .deb. Uploaded as a
-      # build artifact; this workflow never publishes a release.
+      # The release assets under the 1.x asset names (what 1.x installs download to update
+      # themselves), electron-updater manifests for them (latest.yml, latest-linux.yml,
+      # latest-mac.yml), the Tauri updater bundles with their .sig files, and the Linux .deb.
       - name: Stage release assets and the 1.x update bridge
         shell: bash
         run: |
           set -euo pipefail
+          shopt -s nullglob
           OUT="$RUNNER_TEMP/bridge"; mkdir -p "$OUT"
           B=app/src-tauri/target/release/bundle
           M=app/src-tauri/target/universal-apple-darwin/release/bundle
+          one() { local f=("$@"); [ "${#f[@]}" -eq 1 ] || { echo "expected one file, got: ${f[*]:-none}" >&2; exit 1; }; echo "${f[0]}"; }
+          sig() { [ -f "$1.sig" ] && cp "$1.sig" "$2.sig" || echo "no updater signature for $1"; }
           case "$RUNNER_OS" in
-            Windows) cp "$(ls $B/nsis/*.exe | head -n1)" "$OUT/AWS-Profile-Manager-Setup.exe" ;;
+            Windows)
+              EXE="$(one $B/nsis/*-setup.exe)"
+              cp "$EXE" "$OUT/AWS-Profile-Manager-Setup.exe"; sig "$EXE" "$OUT/AWS-Profile-Manager-Setup.exe" ;;
             Linux)
-              cp "$(ls $B/appimage/*.AppImage | head -n1)" "$OUT/AWS-Profile-Manager.AppImage"
-              cp "$(ls $B/deb/*.deb | head -n1)" "$OUT/AWS-Profile-Manager.deb" ;;
+              APPIMAGE="$(one $B/appimage/*.AppImage)"
+              cp "$APPIMAGE" "$OUT/AWS-Profile-Manager.AppImage"; sig "$APPIMAGE" "$OUT/AWS-Profile-Manager.AppImage"
+              cp "$(one $B/deb/*.deb)" "$OUT/AWS-Profile-Manager.deb" ;;
             macOS)
-              # Squirrel.Mac installs a zip of the .app (ditto keeps signatures and symlinks).
-              ditto -c -k --sequesterRsrc --keepParent "$(ls -d $M/macos/*.app | head -n1)" "$OUT/AWS-Profile-Manager.zip"
-              cp "$(ls $M/dmg/*.dmg | head -n1)" "$OUT/AWS-Profile-Manager.dmg" ;;
+              # Squirrel.Mac (1.x) installs a zip of the .app (ditto keeps signatures and symlinks);
+              # Tauri's updater uses the .app.tar.gz.
+              ditto -c -k --sequesterRsrc --keepParent "$(one $M/macos/*.app)" "$OUT/AWS-Profile-Manager.zip"
+              cp "$(one $M/dmg/*.dmg)" "$OUT/AWS-Profile-Manager.dmg"
+              for T in "$M"/macos/*.app.tar.gz; do
+                cp "$T" "$OUT/AWS-Profile-Manager.app.tar.gz"; sig "$T" "$OUT/AWS-Profile-Manager.app.tar.gz"
+              done ;;
           esac
           node .github/scripts/electron-updater-manifests.mjs "$(node -p "require('./app/package.json').version")" "$OUT"
+          ls -l "$OUT"
           echo "BRIDGE_DIR=$OUT" >> "$GITHUB_ENV"
 
       - name: Upload release assets
@@ -191,11 +233,12 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # SHA256SUMS over every release asset (all platforms), signed with the project's GPG key
-  # together with the AppImage and the .deb (detached .asc files). Free and self-managed; see
-  # docs/signing-keys.md. Without the LINUX_GPG_* secrets only the unsigned SHA256SUMS is written.
+  # latest.json for Tauri's updater, then SHA256SUMS over every release asset (all platforms),
+  # signed with the project's GPG key together with the AppImage and the .deb (detached .asc
+  # files); see docs/signing-keys.md. Without the LINUX_GPG_* secrets only the unsigned SHA256SUMS
+  # is written (a release build requires them).
   checksums:
-    name: Checksums and Linux signatures
+    name: Checksums and signatures
     needs: build
     runs-on: ubuntu-22.04
     steps:
@@ -207,11 +250,25 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/release
 
+      - name: Write latest.json (Tauri updater)
+        run: |
+          VERSION="${{ inputs.version }}"
+          [ -n "$VERSION" ] || VERSION="$(node -p "require('./app/package.json').version")"
+          node .github/scripts/tauri-latest-json.mjs "$VERSION" "$RUNNER_TEMP/release" \
+            "https://github.com/${{ github.repository }}/releases/download/v$VERSION"
+          if [ "${{ inputs.release }}" = "true" ] && [ ! -f "$RUNNER_TEMP/release/latest.json" ]; then
+            echo "::error::A release needs latest.json: check TAURI_SIGNING_PRIVATE_KEY"; exit 1
+          fi
+
       - name: Write and sign SHA256SUMS
         env:
           LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
           LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
-        run: .github/scripts/sign-release.sh "$RUNNER_TEMP/release"
+        run: |
+          if [ "${{ inputs.release }}" = "true" ] && [ -z "$LINUX_GPG_PRIVATE_KEY" ]; then
+            echo "::error::A release needs LINUX_GPG_PRIVATE_KEY"; exit 1
+          fi
+          .github/scripts/sign-release.sh "$RUNNER_TEMP/release"
 
       - name: Upload signed release assets
         uses: actions/upload-artifact@v4
@@ -223,11 +280,13 @@ jobs:
 
   # Microsoft Store package: the `store` build (no self-updater, start at login through the MSIX
   # StartupTask) packaged with the Windows SDK. Left UNSIGNED: the Store signs it on submission.
-  # Identity values are repository variables from Partner Center (README, "Publishing to the
-  # Microsoft Store"); without them the package gets a test identity the Store rejects.
+  # Identity values are repository variables from Partner Center (docs/microsoft-store.md). Pull
+  # requests build it with a test identity if they are missing; releases skip it until they exist.
+  # Never a release asset: upload the artifact to Partner Center.
   msix:
     name: Build (Microsoft Store MSIX)
     needs: check
+    if: ${{ !inputs.release || vars.MSIX_IDENTITY_NAME != '' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -245,11 +304,19 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
 
+      - name: Install frontend dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Set the release version
+        if: inputs.version != ''
+        working-directory: app
+        shell: bash
+        run: npm pkg set "version=${{ inputs.version }}"
+
       - name: Build the Store executable
         working-directory: app
-        run: |
-          npm ci
-          npx tauri build --no-bundle --features store --ci
+        run: npx tauri build --no-bundle --features store --ci
 
       - name: Package MSIX
         shell: powershell
@@ -270,28 +337,3 @@ jobs:
           path: ${{ runner.temp }}/msix/AWS-Profile-Manager.msix
           if-no-files-found: error
           retention-days: 14
-
-# ---------------------------------------------------------------------------------------------
-# Release path (DISABLED). To ship 2.x to existing users, move it into its own workflow that runs
-# on `push: tags: ["v2.*"]` from main (1.x used build-electron.yml, removed with the Electron
-# code; see git history for its draft-release / undraft / cleanup jobs), and then:
-#   1. Set the version from the tag (app/package.json; tauri.conf.json reads it). It must stay
-#      above the last 1.x release (1.0.23), or 1.x installs will not update.
-#   2. Build with tauri-action and `tagName: ${{ github.ref_name }}`, `releaseDraft: true`, with
-#      `bundle.createUpdaterArtifacts: true` and the TAURI_SIGNING_PRIVATE_KEY secret, so the
-#      release gets Tauri's latest.json (2.x -> 2.x updates).
-#   3. After the checksums job, upload everything in its release-assets artifact to the same
-#      release (bundles, latest*.yml for 1.x -> 2.x updates, SHA256SUMS and the .asc signatures):
-#        gh release upload "$TAG" release/* --clobber
-#      latest.yml / latest-linux.yml / latest-mac.yml must sit next to latest.json, and the asset
-#      names must be exactly AWS-Profile-Manager-Setup.exe, AWS-Profile-Manager.AppImage and
-#      AWS-Profile-Manager.zip (what 1.x looks for).
-#   4. Undraft the release once all jobs succeeded; delete the draft and tag if a job failed.
-# Microsoft Store: upload the tauri-msix artifact as a new submission in Partner Center (never as
-# a GitHub release asset); the Store signs it and updates Store installs.
-# macOS: Squirrel.Mac only accepts the zip when the new .app is signed by the same Developer ID
-# team as the installed 1.x app; unsigned builds must be downloaded by hand.
-#
-#  release:
-#    if: startsWith(github.ref, 'refs/tags/v2.')
-#    ...

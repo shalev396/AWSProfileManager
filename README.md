@@ -53,10 +53,23 @@ The Rust tests (INI writer, key stripping, `.bak` scrubbing, CLI version compare
 
 ```bash
 cd app
-npm run tauri build    # Linux: AppImage + deb in src-tauri/target/release/bundle/
+# Linux: AppImage + deb in src-tauri/target/release/bundle/. Without the updater signing key
+# (TAURI_SIGNING_PRIVATE_KEY), skip the signed updater artifacts:
+npm run tauri build -- --config src-tauri/tauri.no-updater.conf.json
 ```
 
-Windows (NSIS `.exe`) and macOS (universal `.dmg`) builds come from CI: run the **Build Tauri App** workflow (`.github/workflows/build-tauri.yml`, manual or on pushes to `feat/tauri`) and download the artifacts (`release-assets` holds every release file plus `SHA256SUMS` and the GPG signatures). macOS signing and notarization use the same secrets and steps as the 1.x release workflow (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`); without them the macOS build is unsigned. Linux signing uses `LINUX_GPG_PRIVATE_KEY` / `LINUX_GPG_PASSPHRASE`.
+Windows (NSIS `.exe`) and macOS (universal `.dmg`) builds come from CI: the **Build Tauri App** workflow (`.github/workflows/build-tauri.yml`) runs on every pull request to `main` and by hand, and uploads the artifacts (`release-assets` holds every release file plus `latest.json`, `SHA256SUMS` and the signatures). It never publishes anything. macOS signing and notarization use the same secrets and steps as the 1.x release workflow (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`); without them the macOS build is unsigned. Linux signing uses `LINUX_GPG_PRIVATE_KEY` / `LINUX_GPG_PASSPHRASE`.
+
+### Releases
+
+Merging a pull request into `main` (any change under `app/`, the workflows or `.github/scripts/`) publishes a release automatically, like 1.x did (`.github/workflows/release.yml`; also runnable by hand):
+
+1. The next version is the next patch after the highest `vX.Y.Z` tag, at least `2.0.0` (so the first Tauri release is `v2.0.0`, then `v2.0.1`, …). CI writes it into `app/package.json` for the build; the file in the repository does not need bumping. For a new minor or major version, raise `MINIMUM` in `release.yml`.
+2. A draft release is created (notes generated from the merged pull requests, prefixed with `docs/release-notes-<version>.md` if it exists).
+3. `build-tauri.yml` lints, tests and builds all platforms, then writes `latest.json` (2.x updates), `latest.yml` / `latest-linux.yml` / `latest-mac.yml` (1.x updates), `SHA256SUMS` and the GPG signatures.
+4. If everything succeeded the assets are uploaded and the release is published; otherwise the draft and its tag are deleted.
+
+Release assets: `AWS-Profile-Manager-Setup.exe`, `AWS-Profile-Manager.dmg`, `AWS-Profile-Manager.zip`, `AWS-Profile-Manager.app.tar.gz`, `AWS-Profile-Manager.AppImage`, `AWS-Profile-Manager.deb`, the `.sig` updater signatures, `latest*.yml`, `latest.json`, `SHA256SUMS`, and `.asc` GPG signatures. The Microsoft Store package is never a release asset; once the `MSIX_*` variables exist the release run also builds it as a workflow artifact for Partner Center.
 
 ### Size and memory compared with the Electron build
 
@@ -73,7 +86,7 @@ Windows and macOS use the WebView already on the system (WebView2, WKWebView), s
 
 ### Signing keys
 
-All signing is free apart from the existing Apple membership: macOS uses the Apple Developer ID certificate, the Windows Store build is signed by Microsoft, Linux downloads and `SHA256SUMS` are signed with the project's GPG key, and in-app updates are checked against the Tauri updater key (off until a key is configured). How to create each key, publish it and back it up: [docs/signing-keys.md](docs/signing-keys.md).
+All signing is free apart from the existing Apple membership: macOS uses the Apple Developer ID certificate, the Windows Store build is signed by Microsoft, Linux downloads and `SHA256SUMS` are signed with the project's GPG key, and in-app updates are checked against the Tauri updater key. How to create each key, publish it and back it up: [docs/signing-keys.md](docs/signing-keys.md).
 
 ## Publishing to the Microsoft Store
 
@@ -102,7 +115,7 @@ cd app\src-tauri\windows\msix
 
 Version 2.0 is the same app rebuilt on Tauri (smaller and lighter; see the table above). It keeps the 1.x identity (bundle ID `com.shalev396.aws-profile-manager`, product name "AWS Profile Manager", release asset names), so it installs over 1.x.
 
-**How you get it.** 1.x updates itself: its updater (electron-updater) reads `latest.yml` / `latest-mac.yml` / `latest-linux.yml` from the GitHub release, and the 2.0 release ships those files pointing at the 2.0 installers (see the disabled release path in `build-tauri.yml`). You can also download 2.0 from the [download page](https://awsprofilemanager.shalev396.com) and run it.
+**How you get it.** 1.x updates itself: its updater (electron-updater) reads `latest.yml` / `latest-mac.yml` / `latest-linux.yml` from the GitHub release, and every 2.x release ships those files pointing at the 2.x installers under the 1.x asset names (`release.yml`). You can also download 2.0 from the [download page](https://awsprofilemanager.shalev396.com) and run it.
 
 - **Windows:** the 2.0 installer closes 1.x, removes the 1.x installation with its own uninstaller (your data is kept), and moves *Start at login* over if it was on. If 1.x was installed "for all users", its uninstaller needs administrator rights; if that is refused, uninstall 1.x from *Installed apps* yourself. electron-updater cannot install a Store app, so 1.x always updates to the GitHub build; once a Store product id is configured, that build recommends switching to the Store build.
 - **macOS:** the 1.x updater only accepts 2.0 if it is signed by the same Apple Developer ID team. Otherwise download the `.dmg` and replace the app in *Applications*.
@@ -227,7 +240,7 @@ The main goal: **if this computer is compromised while you are signed out, nothi
 - **Signed in:** the honest limit. The AWS CLI's login cache holds short-lived credentials plus a **refresh token** (and the key it is bound to) in a file protected only by file permissions. Anyone who copies that file, or malware running as your user, can obtain fresh credentials until the session ends (**12 hours by default**; longer if your IAM user or role allows it, so keep it short). The same applies to the IAM Identity Center cache for the lifetime your administrator configured. Signing out (or quitting with *Sign out when the app quits* enabled) ends this window. Keyless sign-in limits how long a stolen credential works; it does not protect a machine that is compromised while you are signed in.
 - **App data:** IAM Identity Center tokens are encrypted with a key kept in the OS keychain. The SQLite database uses `secure_delete`, and the WAL is truncated after secrets are deleted.
 - **App hardening:** strict Content-Security-Policy (no remote scripts, `connect-src` limited to the Tauri IPC), a capability file that grants the webview exactly the app's own commands and event listening (no filesystem, shell or HTTP plugins exposed to JavaScript), no navigation away from the bundled UI (only allowlisted AWS / project links open in your browser), logo files limited to images you pick in the native file dialog, and the AWS CLI always started with an argument list (never through a shell) after validating profile names and regions.
-- **Updates:** Windows and Linux builds are **not code-signed**. The Tauri updater verifies a minisign signature on every update against the public key built into the app, and stays disabled until that key is configured (see *Updater signing key*).
+- **Updates:** the GitHub Windows installer is **not code-signed** (the Microsoft Store build is signed by Microsoft); Linux downloads are GPG-signed. The Tauri updater verifies a minisign signature on every update against the public key built into the app (see [docs/signing-keys.md](docs/signing-keys.md)).
 
 ### Start at login
 
