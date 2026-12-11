@@ -14,7 +14,7 @@ interface AccountFormProps {
   onCancel: () => void;
 }
 
-const PROFILE_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const PROFILE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 
 function emptyForm(): AccountFormData {
   return {
@@ -117,9 +117,9 @@ const AccountForm: React.FC<AccountFormProps> = ({
       return;
     }
 
-    if (!PROFILE_NAME_RE.test(formData.profileName)) {
+    if (mode === "add" && !PROFILE_NAME_RE.test(formData.profileName)) {
       setFormError(
-        "Profile name can only contain letters, numbers, hyphens, and underscores",
+        "Profile name can only contain letters, numbers, hyphens, and underscores, and must start with a letter or number",
       );
       return;
     }
@@ -275,7 +275,7 @@ const AccountForm: React.FC<AccountFormProps> = ({
               placeholder="e.g., production, staging, dev"
             />
             <small style={styles.hint}>
-              Letters, numbers, hyphens, and underscores only
+              Letters, numbers, hyphens, and underscores; start with a letter or number
             </small>
           </div>
 

@@ -17,8 +17,11 @@ import * as path from 'path';
 
 export const MIN_AWS_CLI_VERSION = '2.32.0';
 
-/** Same character set the app has always enforced for profile names. */
-export const PROFILE_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+/**
+ * Same character set the app has always enforced for profile names, but it must start with a
+ * letter or digit so a name can never be parsed as a CLI option (e.g. `--debug`).
+ */
+export const PROFILE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 
 /**
  * AWS region codes: `us-east-1`, `eu-central-2`, `us-gov-west-1`, `cn-north-1`,
@@ -36,7 +39,9 @@ export function isValidRegion(region: unknown): region is string {
 
 export function assertProfileName(name: unknown): asserts name is string {
   if (!isValidProfileName(name)) {
-    throw new Error('Profile name must be 1-64 letters, numbers, hyphens, or underscores');
+    throw new Error(
+      'Profile name must be 1-64 letters, numbers, hyphens, or underscores, starting with a letter or number',
+    );
   }
 }
 
