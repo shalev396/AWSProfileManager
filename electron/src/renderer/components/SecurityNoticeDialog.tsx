@@ -8,20 +8,25 @@ export interface SecurityNoticeDialogProps {
   legacyAccounts: LegacyKeyAccount[];
   onConvert: (account: LegacyKeyAccount, region: string) => Promise<{ success: boolean; error?: string }>;
   onRemove: (account: LegacyKeyAccount) => Promise<{ success: boolean; error?: string; filesChanged?: string[] }>;
-  /** Close and remember that the notice was seen. */
-  onClose: () => void;
+  /** Current "Don't show this again" choice (the only stored state). */
+  initialDontShowAgain: boolean;
+  /** Close; the checkbox value is persisted by the caller. */
+  onClose: (dontShowAgain: boolean) => void;
 }
 
 /**
- * First launch after the keyless update (and Settings → Legacy access keys): explains the change
- * and lets the user convert or remove every legacy access-key profile.
+ * Shown on every launch until "Don't show this again" is ticked (and from Settings → Legacy
+ * access keys): explains the keyless change in plain words and lets the user convert or remove
+ * every legacy access-key profile.
  */
 const SecurityNoticeDialog: React.FC<SecurityNoticeDialogProps> = ({
   legacyAccounts,
   onConvert,
   onRemove,
+  initialDontShowAgain,
   onClose,
 }) => {
+  const [dontShowAgain, setDontShowAgain] = useState(initialDontShowAgain);
   const [regions, setRegions] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [messages, setMessages] = useState<Record<string, { kind: "ok" | "err"; text: string }>>({});
@@ -55,32 +60,45 @@ const SecurityNoticeDialog: React.FC<SecurityNoticeDialogProps> = ({
     <div style={styles.backdrop} role="dialog" aria-modal="true" aria-labelledby="sec-title">
       <div style={styles.card}>
         <h2 id="sec-title" style={styles.title}>
-          No more long-lived access keys
+          Same app, safer sign-in
         </h2>
-        <p style={styles.lead}>
-          We&apos;re adopting AWS security best practice: no long-lived access keys. From now on
-          each profile signs in through your browser (AWS sign-in or IAM Identity Center) and gets
-          short-lived credentials that expire on their own. Access keys can no longer be added.
+        <p style={styles.reassure}>
+          Everything works exactly the same as before. There is nothing to worry about.
         </p>
-        <ul style={styles.bullets}>
-          <li>
-            <strong>AWS sign-in</strong> uses <code style={styles.code}>aws login</code> and needs
-            AWS CLI 2.32.0 or newer. The IAM user needs the AWS managed policy{" "}
-            <strong>SignInLocalDevelopmentAccess</strong>.{" "}
-            <button type="button" style={styles.linkButton} onClick={() => { openLink(LINKS.awsLoginDocs); }}>
-              AWS docs
-            </button>
-          </li>
-          <li>
-            Credentials last 15 minutes and refresh automatically for up to 12 hours. When you sign
-            out, nothing usable is left on this computer.
-          </li>
-        </ul>
+        <p style={styles.lead}>
+          <strong>The only change:</strong> instead of a long-lived access key stored on this
+          computer, each profile now uses a short-lived token. You sign in once in your browser,
+          and the AWS CLI manages and refreshes the token for you automatically.
+        </p>
+        <p style={styles.lead}>
+          <strong>Why:</strong> a stolen laptop or a leaked file no longer gives anyone lasting
+          access to your AWS account.
+        </p>
+        <details style={styles.details}>
+          <summary style={styles.summary}>What you need</summary>
+          <ul style={styles.bullets}>
+            <li>
+              AWS CLI 2.32.0 or newer. The IAM user needs the AWS managed policy{" "}
+              <strong>SignInLocalDevelopmentAccess</strong>.{" "}
+              <button type="button" style={styles.linkButton} onClick={() => { openLink(LINKS.awsLoginDocs); }}>
+                AWS docs
+              </button>
+            </li>
+            <li>
+              A sign-in lasts up to 12 hours; each card shows how long until you need to sign in
+              again. Signing out leaves nothing usable on this computer.
+            </li>
+          </ul>
+        </details>
         <AwsCliStatusNotice compact />
 
         {legacyAccounts.length > 0 ? (
           <>
-            <h3 style={styles.subTitle}>Access keys still stored for these profiles</h3>
+            <h3 style={styles.subTitle}>These profiles still use an access key</h3>
+            <p style={styles.leadSmall}>
+              Convert each one to browser sign-in (it keeps its name and settings), or remove the
+              key from this computer.
+            </p>
             <ul style={styles.list}>
               {legacyAccounts.map((a) => (
                 <li key={a.id} style={styles.item}>
@@ -163,8 +181,23 @@ const SecurityNoticeDialog: React.FC<SecurityNoticeDialogProps> = ({
         )}
 
         <div style={styles.footer}>
-          <span style={styles.footHint}>You can reopen this from Settings → Legacy access keys.</span>
-          <button type="button" style={styles.btnPrimary} onClick={onClose} disabled={busy !== null}>
+          <div style={styles.footLeft}>
+            <label style={styles.checkLabel}>
+              <input
+                type="checkbox"
+                checked={dontShowAgain}
+                onChange={(e) => { setDontShowAgain(e.target.checked); }}
+              />
+              Don&apos;t show this again
+            </label>
+            <span style={styles.footHint}>You can reopen this from Settings → Legacy access keys.</span>
+          </div>
+          <button
+            type="button"
+            style={styles.btnPrimary}
+            onClick={() => { onClose(dontShowAgain); }}
+            disabled={busy !== null}
+          >
             {legacyAccounts.length > 0 ? "Close" : "Got it"}
           </button>
         </div>
@@ -256,6 +289,29 @@ const styles: Record<string, React.CSSProperties> = {
     borderTop: `1px solid ${purple.border}`,
   },
   footHint: { fontSize: "12px", color: purple.muted },
+  footLeft: { display: "flex", flexDirection: "column", gap: "4px" },
+  checkLabel: {
+    display: "flex",
+    alignItems: "center",
+    gap: "8px",
+    fontSize: "13px",
+    fontWeight: 600,
+    color: purple.text,
+    cursor: "pointer",
+  },
+  reassure: {
+    margin: "0 0 12px",
+    padding: "10px 12px",
+    background: "#ecfdf5",
+    border: "1px solid #a7f3d0",
+    borderRadius: "8px",
+    fontSize: "14px",
+    fontWeight: 600,
+    color: "#065f46",
+  },
+  leadSmall: { margin: "0 0 10px", fontSize: "13px", lineHeight: 1.5, color: purple.muted },
+  details: { margin: "0 0 12px", fontSize: "13px", color: purple.text },
+  summary: { cursor: "pointer", fontWeight: 600, marginBottom: "6px" },
 };
 
 export default SecurityNoticeDialog;

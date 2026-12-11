@@ -19,7 +19,11 @@ import { offerOpenAtLoginOnFirstRun } from './launchAtLoginPrompt';
 import { setApplicationMenu } from './applicationMenu';
 import { isAppRendererUrl } from './security/rendererLocation';
 import { isAllowedExternalUrl } from './security/externalUrls';
-import { getBoolSetting, SETTING_SIGN_OUT_ON_QUIT } from './settings/kvSettings';
+import {
+  getBoolSetting,
+  migrateSecurityNoticeSetting,
+  SETTING_SIGN_OUT_ON_QUIT,
+} from './settings/kvSettings';
 
 let mainWindow: BrowserWindow | null = null;
 let trayManager: TrayManager | null = null;
@@ -220,6 +224,7 @@ if (!gotSingleInstanceLock) {
       );
 
       openDatabase();
+      migrateSecurityNoticeSetting();
 
       await ensureAwsDir();
       setTrayUpdateCallback(updateTray);

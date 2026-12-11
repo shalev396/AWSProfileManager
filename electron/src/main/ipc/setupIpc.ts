@@ -22,7 +22,7 @@ import { checkLogoPath, PickedImageRegistry } from '../security/logoPolicy';
 import {
   getBoolSetting,
   setBoolSetting,
-  SETTING_SECURITY_NOTICE_V2_ACK,
+  SETTING_SECURITY_NOTICE_DONT_SHOW,
   SETTING_SIGN_OUT_ON_QUIT,
 } from '../settings/kvSettings';
 
@@ -507,7 +507,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
       return {
         success: true,
         data: {
-          acknowledged: getBoolSetting(SETTING_SECURITY_NOTICE_V2_ACK),
+          dontShowAgain: getBoolSetting(SETTING_SECURITY_NOTICE_DONT_SHOW),
           legacyAccounts: await getAccountService().listLegacyKeyAccounts(),
         },
       };
@@ -516,8 +516,8 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
     }
   });
 
-  handle('security:ackNotice', async () => {
-    setBoolSetting(SETTING_SECURITY_NOTICE_V2_ACK, true);
+  handle('security:setDontShowAgain', async (_event, dontShow: unknown) => {
+    setBoolSetting(SETTING_SECURITY_NOTICE_DONT_SHOW, dontShow === true);
     return { success: true };
   });
 

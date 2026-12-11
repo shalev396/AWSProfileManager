@@ -72,6 +72,7 @@ const App: React.FC = () => {
   const [launchAtLoginOsApplies, setLaunchAtLoginOsApplies] = useState(true);
   const [mainTab, setMainTab] = useState<MainTab>("profiles");
   const [signOutOnQuit, setSignOutOnQuit] = useState(false);
+  const [noticeDontShow, setNoticeDontShow] = useState(false);
   const [appVersion, setAppVersion] = useState("");
   const [appIconDataUrl, setAppIconDataUrl] = useState<string | null>(null);
 
@@ -102,9 +103,10 @@ const App: React.FC = () => {
 
       if (notice.success && notice.data) {
         setLegacyAccounts(notice.data.legacyAccounts);
+        setNoticeDontShow(notice.data.dontShowAgain);
         if (!noticeChecked.current) {
           noticeChecked.current = true;
-          if (!notice.data.acknowledged) {
+          if (!notice.data.dontShowAgain) {
             setSecurityNoticeOpen(true);
           }
         }
@@ -260,9 +262,10 @@ const App: React.FC = () => {
       : { success: false, error: res.error ?? "Could not remove keys" };
   };
 
-  const handleCloseSecurityNotice = () => {
+  const handleCloseSecurityNotice = (dontShowAgain: boolean) => {
     setSecurityNoticeOpen(false);
-    void window.electron.security.ackNotice();
+    setNoticeDontShow(dontShowAgain);
+    void window.electron.security.setDontShowAgain(dontShowAgain);
   };
 
   const handleSignOut = async (accountId: string) => {
@@ -643,6 +646,7 @@ const App: React.FC = () => {
           legacyAccounts={legacyAccounts}
           onConvert={handleConvertLegacy}
           onRemove={handleRemoveLegacy}
+          initialDontShowAgain={noticeDontShow}
           onClose={handleCloseSecurityNotice}
         />
       )}

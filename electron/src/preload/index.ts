@@ -139,10 +139,11 @@ export interface ElectronAPI {
   security: {
     getNoticeState: () => Promise<{
       success: boolean;
-      data?: { acknowledged: boolean; legacyAccounts: LegacyKeyAccountPayload[] };
+      data?: { dontShowAgain: boolean; legacyAccounts: LegacyKeyAccountPayload[] };
       error?: string;
     }>;
-    ackNotice: () => Promise<Result>;
+    /** Persist the "Don't show this again" checkbox (the only stored notice state). */
+    setDontShowAgain: (dontShow: boolean) => Promise<Result>;
     removeLegacyKeys: (
       accountId: string,
     ) => Promise<{ success: boolean; data?: { filesChanged: string[] }; error?: string }>;
@@ -230,7 +231,7 @@ const api: ElectronAPI = {
   },
   security: {
     getNoticeState: () => ipcRenderer.invoke("security:getNoticeState"),
-    ackNotice: () => ipcRenderer.invoke("security:ackNotice"),
+    setDontShowAgain: (dontShow) => ipcRenderer.invoke("security:setDontShowAgain", dontShow),
     removeLegacyKeys: (accountId) =>
       ipcRenderer.invoke("security:removeLegacyKeys", accountId),
     convertLegacy: (accountId, region) =>
