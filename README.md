@@ -77,13 +77,52 @@ Tauri's updater refuses any update that is not signed with the key whose public 
 2. Put the printed public key in `app/src-tauri/tauri.conf.json` → `plugins.updater.pubkey` (replacing `REPLACE_WITH_MINISIGN_PUBLIC_KEY`).
 3. Add the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, set `bundle.createUpdaterArtifacts` to `true`, and publish the generated `latest.json` with each release (the endpoint is `releases/latest/download/latest.json`).
 
+## Publishing to the Microsoft Store
+
+On Windows the recommended download is the Microsoft Store: the Store signs the package, so users get no SmartScreen / Smart App Control warning and no code-signing certificate has to be bought. The installers on GitHub stay unsigned and show that warning, so the website's Windows button should point to the Store once the listing is live.
+
+**The Store build.** CI's **Build (Microsoft Store MSIX)** job (`msix` in `build-tauri.yml`) builds the app with the `store` Cargo feature (`npx tauri build --no-bundle --features store`) and packages it with the Windows SDK (`app/src-tauri/windows/msix/build-msix.ps1`, manifest `AppxManifest.xml` next to it). The job uploads `AWS-Profile-Manager.msix` as the `tauri-msix` artifact, **unsigned**: the Store signs it. Compared with the GitHub build it:
+
+- never updates itself (Store policy; the Store updates it), so the update banner never appears;
+- turns start at login on and off through the MSIX `windows.startupTask` (the registry Run key does not work for packaged apps); if the user turned it off in *Settings → Apps → Startup*, the app says so instead;
+- runs with `runFullTrust`, which it needs to run the AWS CLI and edit `%USERPROFILE%\.aws` (MSIX does not virtualize that folder);
+- keeps its own data in the package's private AppData (removed when the app is uninstalled). It still imports 1.x data from the real `%APPDATA%\AWS Profile Manager` on first start.
+
+**One-time setup**
+
+1. Create a free individual developer account at [storedeveloper.microsoft.com](https://storedeveloper.microsoft.com) (Partner Center).
+2. In Partner Center: **Apps and games → New product → MSIX or PWA app**, and reserve the name "AWS Profile Manager".
+3. Open the app → **Product management → Product identity** and copy the values into GitHub repository **variables** (Settings → Secrets and variables → Actions → Variables):
+
+   | Variable | Product identity field |
+   | --- | --- |
+   | `MSIX_IDENTITY_NAME` | Package/Identity/Name |
+   | `MSIX_PUBLISHER` | Package/Identity/Publisher (`CN=…`) |
+   | `MSIX_PUBLISHER_DISPLAY_NAME` | Package/Properties/PublisherDisplayName |
+   | `MS_STORE_PRODUCT_ID` | Store ID (12 characters, e.g. `9N…`) |
+
+   Without them the job builds with a test identity that the Store rejects. `MS_STORE_PRODUCT_ID` also turns on the one-time "Also available in the Microsoft Store" banner in the GitHub (NSIS) Windows build, which opens `ms-windows-store://pdp/?productid=<id>`; it stays off while the variable is empty.
+4. Fill in the listing. Privacy policy URL: the website, [awsprofilemanager.shalev396.com](https://awsprofilemanager.shalev396.com). When asked why the app needs `runFullTrust`, answer: "runs the AWS CLI and edits the user's AWS configuration files".
+
+**Each release:** run the workflow, download the `tauri-msix` artifact, and upload the `.msix` to a new submission (**Packages**). Certification usually takes a few days. The MSIX version is the app version plus `.0` (e.g. `2.0.0.0`) and must go up with every submission.
+
+**Testing the package locally** (optional, Windows): build the Store executable, then
+
+```powershell
+cd app\src-tauri\windows\msix
+.\build-msix.ps1 -Exe ..\..\target\release\aws-profile-manager.exe -Version 2.0.0 -OutDir out
+.\sign-msix-test.ps1 -Msix out\AWS-Profile-Manager.msix -Publisher "CN=AWSProfileManagerTest"
+```
+
+`sign-msix-test.ps1` signs with a self-signed certificate and explains how to trust it once. Never upload a test-signed package. Don't install the Store build and the GitHub build side by side; they would both run in the tray.
+
 ## Upgrading from 1.x
 
 Version 2.0 is the same app rebuilt on Tauri (smaller and lighter; see the table above). It keeps the 1.x identity (bundle ID `com.shalev396.aws-profile-manager`, product name "AWS Profile Manager", release asset names), so it installs over 1.x.
 
 **How you get it.** 1.x updates itself: its updater (electron-updater) reads `latest.yml` / `latest-mac.yml` / `latest-linux.yml` from the GitHub release, and the 2.0 release ships those files pointing at the 2.0 installers (see the disabled release path in `build-tauri.yml`). You can also download 2.0 from the [download page](https://awsprofilemanager.shalev396.com) and run it.
 
-- **Windows:** the 2.0 installer closes 1.x, removes the 1.x installation with its own uninstaller (your data is kept), and moves *Start at login* over if it was on. If 1.x was installed "for all users", its uninstaller needs administrator rights; if that is refused, uninstall 1.x from *Installed apps* yourself.
+- **Windows:** the 2.0 installer closes 1.x, removes the 1.x installation with its own uninstaller (your data is kept), and moves *Start at login* over if it was on. If 1.x was installed "for all users", its uninstaller needs administrator rights; if that is refused, uninstall 1.x from *Installed apps* yourself. electron-updater cannot install a Store app, so 1.x always updates to the GitHub build; once a Store product id is configured, that build shows a one-time link to the Store listing.
 - **macOS:** the 1.x updater only accepts 2.0 if it is signed by the same Apple Developer ID team. Otherwise download the `.dmg` and replace the app in *Applications*.
 - **Linux (AppImage):** 1.x replaces its AppImage with the 2.0 one.
 
