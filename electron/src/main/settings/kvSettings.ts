@@ -2,6 +2,8 @@ import { getDatabase } from '../db/sqlite';
 
 /** Keys in the SQLite `settings` table (besides `activeAccountId`). */
 export const SETTING_SECURITY_NOTICE_V2_ACK = 'security_notice_v2_ack';
+/** "Sign out of all profiles when the app quits" (off by default). */
+export const SETTING_SIGN_OUT_ON_QUIT = 'sign_out_on_quit';
 
 export function getSetting(key: string): string | null {
   const row = getDatabase().prepare('SELECT value FROM settings WHERE key = ?').get(key) as

@@ -19,7 +19,12 @@ import { createSenderGuard } from '../security/ipcSender';
 import { isAppRendererUrl } from '../security/rendererLocation';
 import { isAllowedExternalUrl } from '../security/externalUrls';
 import { checkLogoPath, PickedImageRegistry } from '../security/logoPolicy';
-import { getBoolSetting, setBoolSetting, SETTING_SECURITY_NOTICE_V2_ACK } from '../settings/kvSettings';
+import {
+  getBoolSetting,
+  setBoolSetting,
+  SETTING_SECURITY_NOTICE_V2_ACK,
+  SETTING_SIGN_OUT_ON_QUIT,
+} from '../settings/kvSettings';
 
 const guard = createSenderGuard(isAppRendererUrl, (channel, url) => {
   log.warn(`[ipc] blocked "${channel}" from untrusted sender ${url ?? '(no frame)'}`);
@@ -455,6 +460,42 @@ export function setupIpcHandlers(mainWindow: BrowserWindow | null): void {
     } catch (error: unknown) {
       return { success: false, error: (error as Error).message || 'Failed to verify credentials' };
     }
+  });
+
+  // ---------------------------------------------------------------------------------------------
+  // Sign-out
+  // ---------------------------------------------------------------------------------------------
+
+  handle('accounts:signOut', async (_event, accountId: string) => {
+    try {
+      await getAccountService().signOut(accountId);
+      trayUpdateCallback?.();
+      notifyRendererStateChanged();
+      return { success: true };
+    } catch (error: unknown) {
+      return { success: false, error: (error as Error).message };
+    }
+  });
+
+  handle('accounts:signOutAll', async () => {
+    try {
+      const { errors } = await getAccountService().signOutAll();
+      trayUpdateCallback?.();
+      notifyRendererStateChanged();
+      return errors.length === 0 ? { success: true } : { success: false, error: errors.join('\n') };
+    } catch (error: unknown) {
+      return { success: false, error: (error as Error).message };
+    }
+  });
+
+  handle('settings:getSignOutOnQuit', async () => ({
+    success: true,
+    data: getBoolSetting(SETTING_SIGN_OUT_ON_QUIT, false),
+  }));
+
+  handle('settings:setSignOutOnQuit', async (_event, enabled: unknown) => {
+    setBoolSetting(SETTING_SIGN_OUT_ON_QUIT, enabled === true);
+    return { success: true };
   });
 
   // ---------------------------------------------------------------------------------------------

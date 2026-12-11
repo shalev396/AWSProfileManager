@@ -25,6 +25,8 @@ export const accountClient = {
   onAwsLoginUrl: (callback: (payload: AwsLoginUrlEvent) => void) =>
     window.electron.accounts.onAwsLoginUrl(callback),
   cliStatus: (force = false) => window.electron.aws.cliStatus(force),
+  signOut: (accountId: string) => window.electron.accounts.signOut(accountId),
+  signOutAll: () => window.electron.accounts.signOutAll(),
 
   async create(data: AccountFormData): Promise<{
     success: boolean;

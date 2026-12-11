@@ -19,6 +19,7 @@ import { offerOpenAtLoginOnFirstRun } from './launchAtLoginPrompt';
 import { setApplicationMenu } from './applicationMenu';
 import { isAppRendererUrl } from './security/rendererLocation';
 import { isAllowedExternalUrl } from './security/externalUrls';
+import { getBoolSetting, SETTING_SIGN_OUT_ON_QUIT } from './settings/kvSettings';
 
 let mainWindow: BrowserWindow | null = null;
 let trayManager: TrayManager | null = null;
@@ -210,10 +211,13 @@ if (!gotSingleInstanceLock) {
       }
 
       // The renderer needs no camera, notifications, geolocation, etc.
-      session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => {
-        callback(false);
+      // Only clipboard writes (the "Copy URL" button) are allowed.
+      session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+        callback(permission === 'clipboard-sanitized-write');
       });
-      session.defaultSession.setPermissionCheckHandler(() => false);
+      session.defaultSession.setPermissionCheckHandler(
+        (_wc, permission) => permission === 'clipboard-sanitized-write',
+      );
 
       openDatabase();
 
@@ -281,8 +285,38 @@ if (!gotSingleInstanceLock) {
 
   app.on('window-all-closed', () => {});
 
-  app.on('before-quit', () => {
+  let quitSignOutDone = false;
+
+  app.on('before-quit', (event) => {
     isQuitting = true;
+    let signOutOnQuit = false;
+    try {
+      signOutOnQuit = !quitSignOutDone && getBoolSetting(SETTING_SIGN_OUT_ON_QUIT, false);
+    } catch {
+      /* database not open (e.g. second instance quitting) */
+    }
+    if (signOutOnQuit) {
+      // Sign out of every profile before exiting, then quit for real (bounded wait).
+      event.preventDefault();
+      quitSignOutDone = true;
+      const timeout = new Promise<void>((resolve) => setTimeout(resolve, 20_000));
+      void Promise.race([
+        getAccountService()
+          .signOutAll()
+          .then(({ errors }) => {
+            if (errors.length > 0) {
+              log.warn('[quit] sign-out finished with errors', errors);
+            }
+          })
+          .catch((e: unknown) => {
+            log.error('[quit] sign-out failed', e);
+          }),
+        timeout,
+      ]).finally(() => {
+        app.quit();
+      });
+      return;
+    }
     if (trayManager) {
       trayManager.destroy();
     }

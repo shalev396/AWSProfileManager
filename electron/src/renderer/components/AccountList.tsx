@@ -35,6 +35,8 @@ interface AccountListProps {
   onAwsLogin: (accountId: string) => void;
   /** Open the legacy access-key migration dialog. */
   onOpenLegacy: () => void;
+  onSignOut: (accountId: string) => void;
+  onSignOutAll: () => void;
 }
 
 const purple = {
@@ -56,6 +58,8 @@ const AccountList: React.FC<AccountListProps> = ({
   onSsoLogin,
   onAwsLogin,
   onOpenLegacy,
+  onSignOut,
+  onSignOutAll,
 }) => {
   const [nowTick, setNowTick] = useState(() => Date.now());
   const hasSso = accounts.some((a) => a.authType === "sso");
@@ -82,6 +86,24 @@ const AccountList: React.FC<AccountListProps> = ({
           >
             Refresh
           </button>
+          {accounts.some((a) => a.authType !== "iam") ? (
+            <button
+              type="button"
+              style={styles.buttonDangerOutline}
+              title="aws logout --all and delete every IAM Identity Center token"
+              onClick={() => {
+                if (
+                  window.confirm(
+                    "Sign out of every profile?\n\nThis runs aws logout --all and deletes all IAM Identity Center tokens. Tools already holding a credential can use it until it expires (15 minutes for AWS sign-in).",
+                  )
+                ) {
+                  onSignOutAll();
+                }
+              }}
+            >
+              Sign out of everything
+            </button>
+          ) : null}
           <button type="button" style={styles.buttonPrimary} onClick={onAdd}>
             + Add account
           </button>
@@ -289,6 +311,16 @@ Its access key is removed from this computer (app database, ~/.aws files and bac
                       onClick={() => { onAwsLogin(account.id); }}
                     >
                       {account.signedIn ? "Sign in again" : "Sign in"}
+                    </button>
+                  ) : null}
+                  {(account.authType === "login" && account.signedIn) ||
+                  (account.authType === "sso" && (urgency === "ok" || urgency === "soon")) ? (
+                    <button
+                      type="button"
+                      style={styles.btnSignOut}
+                      onClick={() => { onSignOut(account.id); }}
+                    >
+                      Sign out
                     </button>
                   ) : null}
                   <div style={styles.rowActions}>
@@ -598,6 +630,27 @@ const styles: Record<string, React.CSSProperties> = {
     background: purple.bg,
     color: purple.text,
     border: `1px solid ${purple.border}`,
+    borderRadius: "8px",
+    fontSize: "13px",
+    fontWeight: 600,
+    cursor: "pointer",
+  },
+  buttonDangerOutline: {
+    padding: "10px 18px",
+    background: "#fff",
+    color: "#b91c1c",
+    border: "1px solid #fecaca",
+    borderRadius: "8px",
+    fontSize: "14px",
+    fontWeight: 600,
+    cursor: "pointer",
+  },
+  btnSignOut: {
+    width: "100%",
+    padding: "8px 14px",
+    background: "#fff",
+    color: "#b91c1c",
+    border: "1px solid #fecaca",
     borderRadius: "8px",
     fontSize: "13px",
     fontWeight: 600,

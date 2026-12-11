@@ -19,6 +19,9 @@ export interface SettingsPanelProps {
   /** Number of legacy access-key profiles still stored. */
   legacyKeyCount: number;
   onOpenLegacy: () => void;
+  signOutOnQuit: boolean;
+  onSignOutOnQuitChange: (enabled: boolean) => void;
+  onSignOutAll: () => void;
 }
 
 const SettingsPanel: React.FC<SettingsPanelProps> = ({
@@ -31,6 +34,9 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
   onLaunchAtLoginChange,
   legacyKeyCount,
   onOpenLegacy,
+  signOutOnQuit,
+  onSignOutOnQuitChange,
+  onSignOutAll,
 }) => {
   return (
     <div style={styles.wrap}>
@@ -53,6 +59,35 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
           <button type="button" style={styles.primaryBtn} onClick={onOpenDataFolder}>
             Open folder
           </button>
+        </li>
+        <li style={styles.row}>
+          <div style={styles.rowBody}>
+            <div style={styles.rowTitle}>Sign out of everything</div>
+            <p style={styles.rowDesc}>
+              Runs <code>aws logout --all</code> and deletes every IAM Identity Center token
+              this app stored, so no usable credentials are left on this computer.
+            </p>
+          </div>
+          <button type="button" style={styles.dangerBtn} onClick={onSignOutAll}>
+            Sign out
+          </button>
+        </li>
+        <li style={styles.row}>
+          <div style={styles.rowBody}>
+            <div style={styles.rowTitle}>Sign out when the app quits</div>
+            <p style={styles.rowDesc}>
+              Sign out of all profiles when the app quits (tray → Quit, or an update restart).
+              Recommended on shared or travel machines. Closing the window only hides the app.
+            </p>
+          </div>
+          <label style={styles.toggleWrap}>
+            <input
+              type="checkbox"
+              checked={signOutOnQuit}
+              onChange={(e) => { onSignOutOnQuitChange(e.target.checked); }}
+            />
+            <span style={styles.toggleLabel}>Enabled</span>
+          </label>
         </li>
         <li style={styles.row}>
           <div style={styles.rowBody}>
@@ -187,6 +222,18 @@ const styles: Record<string, React.CSSProperties> = {
     background: purple.primary,
     color: "#fff",
     border: "none",
+    borderRadius: "8px",
+    fontSize: "13px",
+    fontWeight: 600,
+    cursor: "pointer",
+    alignSelf: "flex-start",
+  },
+  dangerBtn: {
+    flexShrink: 0,
+    padding: "10px 18px",
+    background: "#fff",
+    color: "#b91c1c",
+    border: "1px solid #fecaca",
     borderRadius: "8px",
     fontSize: "13px",
     fontWeight: 600,

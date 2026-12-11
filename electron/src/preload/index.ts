@@ -119,6 +119,14 @@ export interface ElectronAPI {
     awsLoginSubmitCode: (accountId: string, code: string) => Promise<Result>;
     awsLoginCancel: (accountId: string) => Promise<Result>;
     onAwsLoginUrl: (callback: (payload: AwsLoginUrlEvent) => void) => () => void;
+    /** AWS sign-in: `aws logout`; SSO: delete stored tokens and the SSO cache file. */
+    signOut: (accountId: string) => Promise<Result>;
+    /** `aws logout --all` plus every IAM Identity Center profile. */
+    signOutAll: () => Promise<Result>;
+  };
+  settings: {
+    getSignOutOnQuit: () => Promise<{ success: boolean; data?: boolean }>;
+    setSignOutOnQuit: (enabled: boolean) => Promise<Result>;
   };
   aws: {
     cliStatus: (force?: boolean) => Promise<{
@@ -209,6 +217,13 @@ const api: ElectronAPI = {
     awsLoginCancel: (accountId) =>
       ipcRenderer.invoke("accounts:awsLoginCancel", accountId),
     onAwsLoginUrl: (callback) => subscribe("accounts:awsLoginUrl", callback),
+    signOut: (accountId) => ipcRenderer.invoke("accounts:signOut", accountId),
+    signOutAll: () => ipcRenderer.invoke("accounts:signOutAll"),
+  },
+  settings: {
+    getSignOutOnQuit: () => ipcRenderer.invoke("settings:getSignOutOnQuit"),
+    setSignOutOnQuit: (enabled) =>
+      ipcRenderer.invoke("settings:setSignOutOnQuit", enabled),
   },
   aws: {
     cliStatus: (force) => ipcRenderer.invoke("aws:cliStatus", force === true),

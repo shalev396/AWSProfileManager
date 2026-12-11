@@ -590,6 +590,76 @@ export class AccountService {
     await Promise.all([...this.loginsInFlight.keys()].map((id) => this.cancelAwsSignIn(id)));
   }
 
+  // -------------------------------------------------------------------------------------------
+  // Sign-out
+  // -------------------------------------------------------------------------------------------
+
+  /**
+   * Signs one profile out so nothing usable is left on disk for it:
+   * - AWS sign-in: `aws logout --profile P` (+ direct cache-file delete as fallback). Because the
+   *   cache is keyed by login_session, a [default] copied from this profile is signed out too.
+   * - IAM Identity Center: delete the app's encrypted tokens and the ~/.aws/sso/cache file it wrote.
+   */
+  async signOut(id: string): Promise<void> {
+    const row = this.repo().getById(id);
+    if (!row) {
+      throw new Error('Account not found');
+    }
+    if (row.authType === 'iam') {
+      throw new Error(LEGACY_ERROR);
+    }
+    if (row.authType === 'login') {
+      await this.cancelAwsSignIn(id);
+      await this.logoutLoginProfile(row.profileName);
+      return;
+    }
+    this.secret().deleteSecret(row.secretKey);
+    this.secret().compact();
+    if (row.startUrl) {
+      await awsFiles.deleteSsoLoginCache(row.startUrl, row.ssoSessionName || `${row.profileName}-session`);
+    }
+    this.repo().updateAccount(id, { expiresAt: null });
+  }
+
+  /**
+   * "Sign out of everything": `aws logout --all` (every `aws login` profile on this machine),
+   * the per-profile cache files as a fallback, and all IAM Identity Center tokens.
+   */
+  async signOutAll(): Promise<{ errors: string[] }> {
+    const errors: string[] = [];
+    await this.cancelAllSignIns();
+    const rows = this.repo()
+      .listAccounts()
+      .map((s) => this.repo().getById(s.id))
+      .filter((r): r is AccountRow => r !== null);
+    const loginRows = rows.filter((r) => r.authType === 'login');
+    try {
+      const st = await this.cli().detect();
+      if (st.installed && st.supported) {
+        await this.cli().logoutAll();
+      }
+    } catch (e) {
+      errors.push((e as Error).message);
+    }
+    for (const r of loginRows) {
+      const session = await awsFiles.getLoginSession(r.profileName);
+      if (session) {
+        await awsFiles.deleteLoginCacheFile(session);
+        if (await awsFiles.loginCacheExists(session)) {
+          errors.push(`Could not remove cached credentials for ${r.profileName}`);
+        }
+      }
+    }
+    for (const r of rows.filter((x) => x.authType === 'sso')) {
+      try {
+        await this.signOut(r.id);
+      } catch (e) {
+        errors.push(`${r.profileName}: ${(e as Error).message}`);
+      }
+    }
+    return { errors };
+  }
+
   /** `aws logout --profile P`, then delete the cache file directly in case the CLI is gone. */
   private async logoutLoginProfile(profileName: string): Promise<void> {
     const session = await awsFiles.getLoginSession(profileName);

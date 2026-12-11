@@ -71,6 +71,7 @@ const App: React.FC = () => {
   const [launchAtLogin, setLaunchAtLogin] = useState(false);
   const [launchAtLoginOsApplies, setLaunchAtLoginOsApplies] = useState(true);
   const [mainTab, setMainTab] = useState<MainTab>("profiles");
+  const [signOutOnQuit, setSignOutOnQuit] = useState(false);
   const [appVersion, setAppVersion] = useState("");
   const [appIconDataUrl, setAppIconDataUrl] = useState<string | null>(null);
 
@@ -85,6 +86,7 @@ const App: React.FC = () => {
         ver,
         icon,
         notice,
+        quitSetting,
       ] = await Promise.all([
         accountClient.list(),
         accountClient.getActive(),
@@ -94,7 +96,9 @@ const App: React.FC = () => {
         appClient.getAppVersion(),
         appClient.getAppIconDataUrl(),
         window.electron.security.getNoticeState(),
+        window.electron.settings.getSignOutOnQuit(),
       ]);
+      setSignOutOnQuit(quitSetting.data === true);
 
       if (notice.success && notice.data) {
         setLegacyAccounts(notice.data.legacyAccounts);
@@ -259,6 +263,35 @@ const App: React.FC = () => {
   const handleCloseSecurityNotice = () => {
     setSecurityNoticeOpen(false);
     void window.electron.security.ackNotice();
+  };
+
+  const handleSignOut = async (accountId: string) => {
+    const acc = accounts.find((a) => a.id === accountId);
+    const label = acc?.name || acc?.profileName || "profile";
+    setSsoBanner(null);
+    const res = await accountClient.signOut(accountId);
+    setSsoBanner(
+      res.success
+        ? { kind: "ok", text: `Signed out: ${label}` }
+        : { kind: "err", text: res.error ?? "Sign-out failed" },
+    );
+    await loadData();
+  };
+
+  const handleSignOutAll = async () => {
+    setSsoBanner(null);
+    const res = await accountClient.signOutAll();
+    setSsoBanner(
+      res.success
+        ? { kind: "ok", text: "Signed out of every profile." }
+        : { kind: "err", text: `Signed out, with problems:\n${res.error ?? ""}` },
+    );
+    await loadData();
+  };
+
+  const handleSignOutOnQuitChange = async (enabled: boolean) => {
+    setSignOutOnQuit(enabled);
+    await window.electron.settings.setSignOutOnQuit(enabled);
   };
 
   const handleAddAccount = () => {
@@ -531,6 +564,8 @@ const App: React.FC = () => {
                 onSsoLogin={handleSsoLogin}
                 onAwsLogin={(id) => void handleAwsLogin(id)}
                 onOpenLegacy={() => { setSecurityNoticeOpen(true); }}
+                onSignOut={(id) => void handleSignOut(id)}
+                onSignOutAll={() => void handleSignOutAll()}
               />
             ) : null}
             {mainTab === "settings" && dataPaths ? (
@@ -546,6 +581,13 @@ const App: React.FC = () => {
                 }
                 legacyKeyCount={legacyAccounts.length}
                 onOpenLegacy={() => { setSecurityNoticeOpen(true); }}
+                signOutOnQuit={signOutOnQuit}
+                onSignOutOnQuitChange={(enabled) => void handleSignOutOnQuitChange(enabled)}
+                onSignOutAll={() => {
+                  if (window.confirm("Sign out of every profile?")) {
+                    void handleSignOutAll();
+                  }
+                }}
               />
             ) : null}
             {mainTab === "settings" && !dataPaths ? (
