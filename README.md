@@ -54,11 +54,20 @@ cd app
 npm run tauri build    # Linux: AppImage + deb in src-tauri/target/release/bundle/
 ```
 
-Windows (NSIS `.exe`) and macOS (universal `.dmg`) builds come from CI: run the **Build Tauri App** workflow (`.github/workflows/build-tauri.yml`, manual or on pushes to `feat/tauri`) and download the artifacts. macOS signing and notarization use the same secrets as the Electron workflow (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`); without them the macOS build is unsigned.
+Windows (NSIS `.exe`) and macOS (universal `.dmg`) builds come from CI: run the **Build Tauri App** workflow (`.github/workflows/build-tauri.yml`, manual or on pushes to `feat/tauri`) and download the artifacts. macOS signing and notarization use the same secrets as the 1.x release workflow (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`); without them the macOS build is unsigned.
 
 ### Size and memory compared with the Electron build
 
-SIZE_TABLE_PLACEHOLDER
+Measured on Linux x86-64 (Arch, WSLg), same data (4 profiles), window open and idle:
+
+| | Electron 1.0.23 | Tauri 2.0.0 |
+| --- | --- | --- |
+| AppImage download | 134.0 MB | 107.4 MB (bundles WebKitGTK and GStreamer) |
+| `.deb` | none | 5.8 MB (uses the system WebKitGTK) |
+| Unpacked app / main binary | 343 MB | 12.4 MB |
+| Memory (PSS, all processes) | 381 MB in 6 processes | 257 MB in 3 processes |
+
+Windows and macOS use the WebView already on the system (WebView2, WKWebView), so their installers contain little more than the 12 MB binary instead of a bundled Chromium; those sizes come from CI and were not measured here.
 
 ### Updater signing key
 
@@ -68,12 +77,24 @@ Tauri's updater refuses any update that is not signed with the key whose public 
 2. Put the printed public key in `app/src-tauri/tauri.conf.json` → `plugins.updater.pubkey` (replacing `REPLACE_WITH_MINISIGN_PUBLIC_KEY`).
 3. Add the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, set `bundle.createUpdaterArtifacts` to `true`, and publish the generated `latest.json` with each release (the endpoint is `releases/latest/download/latest.json`).
 
-### Data migration from the Electron version
+## Upgrading from 1.x
 
-The Tauri app opens the same data directory as the Electron app (`AWS Profile Manager` under the OS config directory: `%APPDATA%`, `~/Library/Application Support`, `~/.config`), so profiles, display names, logos, the active profile and settings carry over. Two things change:
+Version 2.0 is the same app rebuilt on Tauri (smaller and lighter; see the table above). It keeps the 1.x identity (bundle ID `com.shalev396.aws-profile-manager`, product name "AWS Profile Manager", release asset names), so it installs over 1.x.
 
-- **Sign in again.** IAM Identity Center tokens were encrypted with Electron `safeStorage`, which only Electron can decrypt. The Tauri app treats them as missing: SSO profiles show as signed out until you use **SSO Login** once. AWS sign-in profiles keep working, because their credentials live in the AWS CLI's own cache.
-- **Legacy access-key profiles** cannot be decrypted either. They can only be **removed** or **converted to AWS sign-in** (the key is scrubbed from `~/.aws/credentials`, `~/.aws/config` and their `.bak` copies, found there by profile name and key ID). Deactivate the key in IAM afterwards, as described below.
+**How you get it.** 1.x updates itself: its updater (electron-updater) reads `latest.yml` / `latest-mac.yml` / `latest-linux.yml` from the GitHub release, and the 2.0 release ships those files pointing at the 2.0 installers (see the disabled release path in `build-tauri.yml`). You can also download 2.0 from the [download page](https://awsprofilemanager.shalev396.com) and run it.
+
+- **Windows:** the 2.0 installer closes 1.x, removes the 1.x installation with its own uninstaller (your data is kept), and moves *Start at login* over if it was on. If 1.x was installed "for all users", its uninstaller needs administrator rights; if that is refused, uninstall 1.x from *Installed apps* yourself.
+- **macOS:** the 1.x updater only accepts 2.0 if it is signed by the same Apple Developer ID team. Otherwise download the `.dmg` and replace the app in *Applications*.
+- **Linux (AppImage):** 1.x replaces its AppImage with the 2.0 one.
+
+**What carries over.** On its first start, 2.0 copies the 1.x data (it never changes or deletes the 1.x files): profiles, display names, logos, the active profile and settings. 1.x kept it in `AWS Profile Manager` under the OS config folder (`%APPDATA%`, `~/Library/Application Support`, `~/.config`); 2.0 keeps its own copy in `com.shalev396.aws-profile-manager` under the OS app-data folder (`%APPDATA%`, `~/Library/Application Support`, `~/.local/share`).
+
+- **AWS sign-in profiles:** nothing to do. You stay signed in: the credentials live in the AWS CLI's cache and `~/.aws/config`, which 2.0 uses as they are.
+- **IAM Identity Center profiles: sign in again** once with **SSO Login**. 1.x encrypted their tokens with Electron `safeStorage`, which only Electron can read.
+- **Legacy access-key profiles** stay legacy: you can only **remove** them or **convert them to AWS sign-in** (the key is found in `~/.aws/credentials` by profile name and key ID, and scrubbed there, in `~/.aws/config` and in their `.bak` copies). Deactivate the key in IAM afterwards, as described below.
+- **The security notice shows again** on every launch until you tick *Don't show this again* in 2.0, even if you had ticked it in 1.x.
+
+Release-notes text for 2.0.0: [docs/release-notes-2.0.0.md](docs/release-notes-2.0.0.md).
 
 ## Using the app
 
@@ -92,7 +113,7 @@ The Tauri app opens the same data directory as the Electron app (`AWS Profile Ma
 ### Linux
 
 - Uses the system tray if supported.
-- **App data** lives in `~/.config/AWS Profile Manager` (see **Data** below); a Secret Service keyring (e.g. GNOME Keyring / KWallet via libsecret) is required for IAM Identity Center profiles.
+- **App data** lives in `~/.local/share/com.shalev396.aws-profile-manager` (see **Data** below); a Secret Service keyring (e.g. GNOME Keyring / KWallet via libsecret) is required for IAM Identity Center profiles.
 - AWS files: `~/.aws/credentials` and `~/.aws/config`
 - If your distribution requires it, mark the AppImage as executable in your file manager before running it.
 
@@ -194,7 +215,7 @@ The main goal: **if this computer is compromised while you are signed out, nothi
 
 ## Data
 
-- **App data** (accounts, logos, SQLite DB): `AWS Profile Manager` under the OS config directory (the same place the Electron version used), shown in **Settings → Local app data**. `app-data.sqlite` holds account metadata and, for IAM Identity Center only, encrypted token blobs. Logos are under `logos/`. `app-preferences.json` stores UI preferences. Logs are in the OS log directory (**Settings → Application logs**).
+- **App data** (accounts, logos, SQLite DB): `com.shalev396.aws-profile-manager` under the OS app-data directory, shown in **Settings → Local app data** (1.x data is copied from the old folder on first start; see *Upgrading from 1.x*). `app-data.sqlite` holds account metadata and, for IAM Identity Center only, encrypted token blobs. Logos are under `logos/`. `app-preferences.json` stores UI preferences. Logs are in the OS log directory (**Settings → Application logs**).
 - **AWS files:** the app writes profile settings to `~/.aws/config` (with a `.bak` of the previous version) and only ever *removes* sections from `~/.aws/credentials`. It never writes `aws_access_key_id`, `aws_secret_access_key` or `aws_session_token`; the file writer refuses to.
 
 ## Security notes / future work

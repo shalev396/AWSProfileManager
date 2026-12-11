@@ -1,6 +1,6 @@
 # macOS signing & notarization
 
-All macOS signing and notarization runs in GitHub Actions (`.github/workflows/build-electron.yml`, macOS job; the Tauri test build in `.github/workflows/build-tauri.yml` imports the same certificate the same way and notarizes through `tauri-action` with `APPLE_ID` / `APPLE_APP_SPECIFIC_PASSWORD` / `APPLE_TEAM_ID`). No local Mac is required to renew credentials or ship a release.
+All macOS signing and notarization runs in GitHub Actions (`.github/workflows/build-tauri.yml`, macOS job). No local Mac is required to renew credentials or ship a release.
 
 ## What expires
 
@@ -74,13 +74,15 @@ xcrun notarytool history --apple-id <apple id> --password <app-specific password
 
 ## How CI signs
 
-1. **Import Apple signing certificate** decodes `APPLE_CERTIFICATE` into its own keychain and sets the key partition list. It doesn't hand the cert to electron-builder via `CSC_LINK`, because electron-builder's temporary keychain calls `set-key-partition-list` with the `.p12` password instead of the keychain password, and macOS 26+ rejects that.
-2. **Package & publish** signs with the keychain identity (`CSC_NAME`) and notarizes using `APPLE_ID` / `APPLE_APP_SPECIFIC_PASSWORD` / `APPLE_TEAM_ID`. See `macNotarizeEnabled()` in `electron/electron-builder.cjs`.
-3. **Verify macOS signature & notarization** runs `codesign`, `spctl` and `stapler validate` on the built app.
+1. **Import Apple signing certificate** decodes `APPLE_CERTIFICATE` into its own keychain and sets the key partition list (a temporary keychain that is unlocked with the `.p12` password is rejected by macOS 26+). It then sets `APPLE_SIGNING_IDENTITY` for the build.
+2. **Build with tauri-action** signs with that keychain identity and notarizes using `APPLE_ID`, `APPLE_PASSWORD` (from the `APPLE_APP_SPECIFIC_PASSWORD` secret) and `APPLE_TEAM_ID`.
+3. **Verify macOS signature and notarization** runs `codesign`, `spctl` and `stapler validate` on the built app.
+
+The 2.x app must be signed by the same team as 1.x: the 1.x auto-updater (Squirrel.Mac) refuses an update whose signature does not match the installed app.
 
 ## Local signed builds (optional, Mac only)
 
-Create `electron/.env` (gitignored) with `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID`. Then run `npm run package:mac`. Alternatively, install the `.p12` into the login keychain and leave the two certificate variables out of `.env`. electron-builder then finds the identity on its own and skips the temporary-keychain step that macOS 26+ rejects.
+Install the `.p12` into the login keychain, then in `app/` run `APPLE_SIGNING_IDENTITY="Developer ID Application: <name> (<TEAM_ID>)" APPLE_ID=... APPLE_PASSWORD=<app-specific password> APPLE_TEAM_ID=... npm run tauri build`.
 
 ## Reminders
 
