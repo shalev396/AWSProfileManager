@@ -191,6 +191,87 @@ header h1 {
   margin-top: 12px;
 }
 
+.download-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+}
+
+.download-btn-row .download-btn { padding: 14px 20px; }
+
+.secondary-links {
+  margin-top: 12px;
+  font-size: 14px;
+}
+
+.secondary-links a,
+.store-notice a {
+  color: var(--purple-700);
+  font-weight: 600;
+}
+
+.store-notice {
+  margin-top: 16px;
+  padding: 12px 14px;
+  background: var(--purple-50);
+  border: 1px solid var(--purple-100);
+  border-radius: 10px;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: left;
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+/* (?) help: opens on hover, keyboard focus (including the links inside) or tap. */
+.help {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.help-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid var(--purple-600);
+  background: var(--white);
+  color: var(--purple-700);
+  font-weight: 700;
+  font-size: 13px;
+  line-height: 1;
+  cursor: help;
+}
+
+.help-btn:focus-visible { outline: 2px solid var(--purple-500); outline-offset: 2px; }
+
+.help-pop {
+  display: none;
+  position: absolute;
+  z-index: 20;
+  right: 0;
+  top: 30px;
+  width: min(320px, 80vw);
+  padding: 12px 14px;
+  background: var(--purple-900);
+  color: var(--white);
+  border-radius: 8px;
+  box-shadow: var(--shadow-lg);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: left;
+}
+
+.help:hover .help-pop,
+.help:focus-within .help-pop,
+.help.open .help-pop { display: block; }
+
+.help-pop a { color: #e9d5ff; }
+
+.help-steps { display: block; margin-top: 8px; }
+
 /* Features */
 .features {
   padding: 56px 0 72px;
@@ -243,6 +324,23 @@ header h1 {
   padding: 2px 6px;
   border-radius: 4px;
   font-size: 13px;
+}
+
+/* Privacy */
+.privacy { padding: 48px 0 56px; }
+.privacy h3 {
+  text-align: center;
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--purple-900);
+  margin-bottom: 16px;
+}
+.privacy p {
+  max-width: 720px;
+  margin: 0 auto;
+  color: var(--text-muted);
+  font-size: 15px;
+  line-height: 1.6;
 }
 
 /* Footer */
