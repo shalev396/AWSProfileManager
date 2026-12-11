@@ -36,6 +36,23 @@
       transform: rotate(-90deg);
       transform-origin: center;
     }
+    /* Windows contrast themes (forced colors) drop background colours, so filled buttons
+       would read as plain text and the selected tab would look like the others. */
+    @media (forced-colors: active) {
+      button, [role="button"], a[role="button"] {
+        border: 1px solid ButtonText !important;
+      }
+      button:disabled {
+        border-color: GrayText !important;
+      }
+      [role="tab"][aria-selected="true"], [aria-pressed="true"] {
+        outline: 2px solid Highlight !important;
+        outline-offset: -2px;
+      }
+      :focus-visible {
+        outline: 2px solid Highlight !important;
+      }
+    }
   </style>
 </head>
 <body>
