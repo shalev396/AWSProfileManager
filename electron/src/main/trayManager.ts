@@ -1,12 +1,17 @@
 import { Tray, Menu, nativeImage, Notification, app } from 'electron';
 import * as fs from 'fs';
 import { loadAppNativeImage } from './appIcon';
+import type { AuthType } from './accounts/types';
 export interface TrayAccount {
   id: string;
   profileName: string;
   displayName: string;
   logoPath?: string;
-  authType: 'iam' | 'sso';
+  authType: AuthType;
+  /** AWS sign-in accounts: whether the CLI login cache exists. */
+  signedIn?: boolean;
+  /** e.g. "re-authenticate in 2h 59m" (shown next to the active profile). */
+  reauthText?: string;
 }
 
 export class TrayManager {
@@ -50,6 +55,9 @@ export class TrayManager {
         label: `Active: ${displayName}`,
         enabled: false,
       });
+      if (activeAccount?.reauthText) {
+        menuItems.push({ label: activeAccount.reauthText, enabled: false });
+      }
       menuItems.push({ type: 'separator' });
     } else {
       menuItems.push({
@@ -63,8 +71,14 @@ export class TrayManager {
       accounts.forEach((account) => {
         const isActive = account.id === activeAccountId;
         const displayName = account.displayName || account.profileName;
+        if (account.authType === 'iam') {
+          // Legacy access-key profiles can no longer be activated.
+          menuItems.push({ label: `${displayName} (legacy keys, disabled)`, enabled: false });
+          return;
+        }
+        const suffix = account.authType === 'login' && account.signedIn === false ? ' (signed out)' : '';
         menuItems.push({
-          label: `${isActive ? '✓ ' : ''}${displayName}`,
+          label: `${isActive ? '✓ ' : ''}${displayName}${suffix}`,
           type: 'normal',
           click: () => {
             if (!isActive) {

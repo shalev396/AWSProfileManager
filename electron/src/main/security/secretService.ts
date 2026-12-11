@@ -66,6 +66,18 @@ export class SecretService {
   deleteSecret(secretKey: string): void {
     this.db.prepare('DELETE FROM secrets WHERE secret_key = ?').run(secretKey);
   }
+
+  /**
+   * After deleting secrets: fold the WAL back into the main file and truncate it so deleted
+   * ciphertext does not linger in the -wal file (secure_delete zeroes freed pages).
+   */
+  compact(): void {
+    try {
+      this.db.pragma('wal_checkpoint(TRUNCATE)');
+    } catch {
+      /* best effort */
+    }
+  }
 }
 
 let singleton: SecretService | null = null;

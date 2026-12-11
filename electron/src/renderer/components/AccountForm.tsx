@@ -2,6 +2,8 @@ import React, { useState, useEffect } from "react";
 import type { Account, AccountFormData, AuthType } from "../types";
 import { AWS_REGIONS } from "../awsRegions";
 import { accountClient } from "../services/accountClient";
+import AwsCliStatusNotice from "./AwsCliStatusNotice";
+import { LINKS, openLink } from "../links";
 
 export interface SaveAccountResult { success: boolean; error?: string }
 
@@ -12,12 +14,12 @@ interface AccountFormProps {
   onCancel: () => void;
 }
 
+const PROFILE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+
 function emptyForm(): AccountFormData {
   return {
     profileName: "",
-    authType: "iam",
-    accessKeyId: "",
-    secretAccessKey: "",
+    authType: "login",
     ssoStartUrl: "",
     ssoAccountId: "",
     ssoRoleName: "",
@@ -30,6 +32,10 @@ function emptyForm(): AccountFormData {
   };
 }
 
+/**
+ * Add/edit a profile. Only keyless types exist: AWS sign-in (`aws login`) and IAM Identity
+ * Center. There is no field for access keys.
+ */
 const AccountForm: React.FC<AccountFormProps> = ({
   mode,
   account,
@@ -49,8 +55,6 @@ const AccountForm: React.FC<AccountFormProps> = ({
       id: account.id,
       profileName: account.profileName,
       authType: account.authType,
-      accessKeyId: "",
-      secretAccessKey: "",
       ssoStartUrl: account.startUrl || "",
       ssoAccountId: account.awsAccountId || "",
       ssoRoleName: account.roleName || "",
@@ -66,8 +70,7 @@ const AccountForm: React.FC<AccountFormProps> = ({
     let cancelled = false;
     void accountClient.getForEdit(editAccountId).then((res) => {
       if (cancelled || !res.success || !res.data) {return;}
-      const { summary, accessKeyId } = res.data;
-      const s = summary as Account;
+      const s = res.data.summary as Account;
       setFormData((prev) => {
         if (prev.id !== editAccountId) {return prev;}
         return {
@@ -81,7 +84,6 @@ const AccountForm: React.FC<AccountFormProps> = ({
           ssoRoleName: s.roleName || prev.ssoRoleName || "",
           ssoRegion: s.ssoRegion || prev.ssoRegion || "",
           ssoSessionName: s.ssoSessionName || prev.ssoSessionName || "",
-          ...(accessKeyId ? { accessKeyId } : {}),
         };
       });
     });
@@ -115,10 +117,15 @@ const AccountForm: React.FC<AccountFormProps> = ({
       return;
     }
 
-    if (!/^[a-zA-Z0-9-_]+$/.test(formData.profileName)) {
+    if (mode === "add" && !PROFILE_NAME_RE.test(formData.profileName)) {
       setFormError(
-        "Profile name can only contain letters, numbers, hyphens, and underscores",
+        "Profile name can only contain letters, numbers, hyphens, and underscores, and must start with a letter or number",
       );
+      return;
+    }
+
+    if (formData.authType === "login" && formData.profileName === "default") {
+      setFormError('"default" is managed by the app when you activate a profile. Pick another name.');
       return;
     }
 
@@ -129,21 +136,6 @@ const AccountForm: React.FC<AccountFormProps> = ({
         !formData.ssoRoleName
       ) {
         setFormError("SSO Start URL, Account ID, and Role Name are required");
-        return;
-      }
-    } else {
-      if (mode === "add") {
-        if (!formData.accessKeyId || !formData.secretAccessKey) {
-          setFormError("Access Key ID and Secret Access Key are required");
-          return;
-        }
-      }
-      if (
-        mode === "edit" &&
-        formData.secretAccessKey.trim() !== "" &&
-        formData.secretAccessKey.length < 40
-      ) {
-        setFormError("Secret Access Key must be at least 40 characters");
         return;
       }
     }
@@ -180,7 +172,7 @@ const AccountForm: React.FC<AccountFormProps> = ({
           `✓ Verified: ${result.identity.arn} (Account: ${result.identity.account})`,
         );
       } else {
-        setVerifyResult(`✗ Error: ${result.error}`);
+        setVerifyResult(`✗ Error: ${result.error ?? "unknown error"}`);
       }
     } catch (error: unknown) {
       setVerifyResult(`✗ Error: ${(error as Error).message}`);
@@ -198,6 +190,7 @@ const AccountForm: React.FC<AccountFormProps> = ({
   };
 
   const isSso = formData.authType === "sso";
+  const isLogin = formData.authType === "login";
 
   return (
     <div style={styles.overlay}>
@@ -218,18 +211,18 @@ const AccountForm: React.FC<AccountFormProps> = ({
             </div>
           )}
           <div style={styles.formGroup}>
-            <label style={styles.label}>Authentication Type</label>
+            <label style={styles.label}>Sign-in method</label>
             <div style={styles.authToggle}>
               <button
                 type="button"
                 style={{
                   ...styles.authToggleBtn,
-                  ...(!isSso ? styles.authToggleBtnActive : {}),
+                  ...(isLogin ? styles.authToggleBtnActive : {}),
                 }}
-                onClick={() => { handleAuthTypeChange("iam"); }}
+                onClick={() => { handleAuthTypeChange("login"); }}
                 disabled={mode === "edit"}
               >
-                <span style={styles.authIcon}>🔑</span> Access Key
+                <span style={styles.authIcon}>🌐</span> AWS sign-in
               </button>
               <button
                 type="button"
@@ -240,10 +233,33 @@ const AccountForm: React.FC<AccountFormProps> = ({
                 onClick={() => { handleAuthTypeChange("sso"); }}
                 disabled={mode === "edit"}
               >
-                <span style={styles.authIcon}>🔗</span> SSO
+                <span style={styles.authIcon}>🔗</span> IAM Identity Center (SSO)
               </button>
             </div>
+            <small style={styles.hint}>
+              Both methods sign in through your browser and give the CLI short-lived
+              credentials. Long-lived access keys are not supported.
+            </small>
           </div>
+
+          {isLogin && (
+            <>
+              <AwsCliStatusNotice />
+              <div style={styles.infoBox}>
+                Uses <code style={styles.code}>aws login</code> with your AWS console
+                session. Credentials last 15 minutes and refresh automatically for up to
+                12 hours. The IAM user or role needs the AWS managed policy{" "}
+                <strong>SignInLocalDevelopmentAccess</strong>.{" "}
+                <button
+                  type="button"
+                  style={styles.linkButton}
+                  onClick={() => { openLink(LINKS.awsLoginDocs); }}
+                >
+                  Learn more
+                </button>
+              </div>
+            </>
+          )}
 
           <div style={styles.formGroup}>
             <label style={styles.label}>
@@ -259,7 +275,7 @@ const AccountForm: React.FC<AccountFormProps> = ({
               placeholder="e.g., production, staging, dev"
             />
             <small style={styles.hint}>
-              Letters, numbers, hyphens, and underscores only
+              Letters, numbers, hyphens, and underscores; start with a letter or number
             </small>
           </div>
 
@@ -274,44 +290,6 @@ const AccountForm: React.FC<AccountFormProps> = ({
               placeholder="Friendly name (optional)"
             />
           </div>
-
-          {!isSso && (
-            <>
-              <div style={styles.formGroup}>
-                <label style={styles.label}>
-                  Access Key ID{" "}
-                  {mode === "add" && <span style={styles.required}>*</span>}
-                </label>
-                <input
-                  type="text"
-                  name="accessKeyId"
-                  value={formData.accessKeyId}
-                  onChange={handleChange}
-                  style={styles.input}
-                  placeholder="AKIA..."
-                />
-              </div>
-
-              <div style={styles.formGroup}>
-                <label style={styles.label}>
-                  Secret Access Key{" "}
-                  {mode === "add" && <span style={styles.required}>*</span>}
-                </label>
-                <input
-                  type="password"
-                  name="secretAccessKey"
-                  value={formData.secretAccessKey}
-                  onChange={handleChange}
-                  style={styles.input}
-                  placeholder={
-                    mode === "edit"
-                      ? "Enter new to change (leave blank to keep current)"
-                      : "••••••••••••••••••••"
-                  }
-                />
-              </div>
-            </>
-          )}
 
           {isSso && (
             <>
@@ -396,7 +374,9 @@ const AccountForm: React.FC<AccountFormProps> = ({
 
           <div style={styles.formRow}>
             <div style={styles.formGroup}>
-              <label style={styles.label}>Region</label>
+              <label style={styles.label}>
+                Region {isLogin && <span style={styles.required}>*</span>}
+              </label>
               <select
                 name="region"
                 value={formData.region}
@@ -436,9 +416,9 @@ const AccountForm: React.FC<AccountFormProps> = ({
                 type="text"
                 name="logoPath"
                 value={formData.logoPath}
-                onChange={handleChange}
+                readOnly
                 style={styles.input}
-                placeholder="Path to logo PNG file"
+                placeholder="Choose an image with Browse (optional)"
               />
               <button
                 type="button"
@@ -447,6 +427,15 @@ const AccountForm: React.FC<AccountFormProps> = ({
               >
                 Browse
               </button>
+              {formData.logoPath ? (
+                <button
+                  type="button"
+                  style={styles.browseButton}
+                  onClick={() => { setFormData((prev) => ({ ...prev, logoPath: "" })); }}
+                >
+                  Clear
+                </button>
+              ) : null}
             </div>
           </div>
 
@@ -490,7 +479,9 @@ const AccountForm: React.FC<AccountFormProps> = ({
                 {submitting
                   ? "Saving…"
                   : mode === "add"
-                    ? "Add Account"
+                    ? isLogin
+                      ? "Add & sign in"
+                      : "Add Account"
                     : "Save Changes"}
               </button>
             </div>
@@ -557,6 +548,29 @@ const styles = {
   } as React.CSSProperties,
   authIcon: {
     fontSize: "16px",
+  } as React.CSSProperties,
+  infoBox: {
+    padding: "10px 12px",
+    marginBottom: "20px",
+    background: "#faf5ff",
+    border: "1px solid #ede9fe",
+    borderRadius: "8px",
+    fontSize: "13px",
+    lineHeight: 1.5,
+    color: "#4c1d95",
+  } as React.CSSProperties,
+  code: {
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    fontSize: "12px",
+  } as React.CSSProperties,
+  linkButton: {
+    background: "none",
+    border: "none",
+    padding: 0,
+    color: "#7c3aed",
+    textDecoration: "underline",
+    cursor: "pointer",
+    fontSize: "13px",
   } as React.CSSProperties,
   header: {
     display: "flex",

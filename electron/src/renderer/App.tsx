@@ -1,13 +1,16 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import AppHeader from "./components/AppHeader";
 import MainNav, { type MainTab } from "./components/MainNav";
 import SettingsPanel from "./components/SettingsPanel";
 import AccountList from "./components/AccountList";
 import AccountForm from "./components/AccountForm";
 import SsoLoginPrompt from "./components/SsoLoginPrompt";
+import AwsLoginPrompt from "./components/AwsLoginPrompt";
+import SecurityNoticeDialog from "./components/SecurityNoticeDialog";
 import type {
   Account,
   AccountFormData,
+  LegacyKeyAccount,
   SsoDeviceAuthorizationEvent,
 } from "./types";
 import { accountClient } from "./services/accountClient";
@@ -51,10 +54,25 @@ const App: React.FC = () => {
     | { type: "success"; message: string }
     | { type: "error"; message: string }
     | { type: "sso_login"; accountId: string; message: string }
+    | { type: "aws_login"; accountId: string; message: string }
   >(null);
+  /** `aws login` in progress for an AWS sign-in profile. */
+  const [awsLoginPrompt, setAwsLoginPrompt] = useState<{
+    accountId: string;
+    remote: boolean;
+    url: string | null;
+    openable: boolean;
+  } | null>(null);
+  const [legacyAccounts, setLegacyAccounts] = useState<LegacyKeyAccount[]>([]);
+  const [securityNoticeOpen, setSecurityNoticeOpen] = useState(false);
+  const noticeChecked = useRef(false);
+  /** Bumped per sign-in attempt so a cancelled/replaced attempt's result is ignored. */
+  const loginAttempt = useRef(0);
   const [launchAtLogin, setLaunchAtLogin] = useState(false);
   const [launchAtLoginOsApplies, setLaunchAtLoginOsApplies] = useState(true);
   const [mainTab, setMainTab] = useState<MainTab>("profiles");
+  const [signOutOnQuit, setSignOutOnQuit] = useState(false);
+  const [noticeDontShow, setNoticeDontShow] = useState(false);
   const [appVersion, setAppVersion] = useState("");
   const [appIconDataUrl, setAppIconDataUrl] = useState<string | null>(null);
 
@@ -68,6 +86,8 @@ const App: React.FC = () => {
         launch,
         ver,
         icon,
+        notice,
+        quitSetting,
       ] = await Promise.all([
         accountClient.list(),
         accountClient.getActive(),
@@ -76,7 +96,21 @@ const App: React.FC = () => {
         appClient.getLaunchAtLogin(),
         appClient.getAppVersion(),
         appClient.getAppIconDataUrl(),
+        window.electron.security.getNoticeState(),
+        window.electron.settings.getSignOutOnQuit(),
       ]);
+      setSignOutOnQuit(quitSetting.data === true);
+
+      if (notice.success && notice.data) {
+        setLegacyAccounts(notice.data.legacyAccounts);
+        setNoticeDontShow(notice.data.dontShowAgain);
+        if (!noticeChecked.current) {
+          noticeChecked.current = true;
+          if (!notice.data.dontShowAgain) {
+            setSecurityNoticeOpen(true);
+          }
+        }
+      }
 
       if (accountsResult.success) {
         setAccounts(parseAccounts(accountsResult.data));
@@ -126,6 +160,143 @@ const App: React.FC = () => {
     return () => { unsubscribe(); };
   }, []);
 
+  useEffect(() => {
+    const unsubscribe = accountClient.onAwsLoginUrl((payload) => {
+      setAwsLoginPrompt((prev) =>
+        prev?.accountId === payload.accountId
+          ? { ...prev, url: payload.url, openable: payload.openable }
+          : prev,
+      );
+    });
+    return () => { unsubscribe(); };
+  }, []);
+
+  /**
+   * Runs `aws login` for an AWS sign-in profile. Remote mode shows the URL and asks for the
+   * pasted authorization code. Optionally activates the profile afterwards.
+   */
+  const handleAwsLogin = async (
+    accountId: string,
+    opts: { remote?: boolean; switchAfter?: boolean; label?: string } = {},
+  ): Promise<void> => {
+    const remote = opts.remote === true;
+    const acc = accounts.find((a) => a.id === accountId);
+    const label = opts.label ?? (acc?.name || acc?.profileName || "profile");
+    const attempt = ++loginAttempt.current;
+    setSsoBanner(null);
+    setAwsLoginPrompt({ accountId, remote, url: null, openable: false });
+    try {
+      const result = await accountClient.awsLogin(accountId, remote);
+      if (attempt !== loginAttempt.current) {
+        // Cancelled or replaced by another attempt (e.g. switched to remote mode).
+        await loadData();
+        return;
+      }
+      setAwsLoginPrompt(null);
+      if (result.success) {
+        setSsoBanner({
+          kind: "ok",
+          text: result.identity
+            ? `Signed in: ${label} (${result.identity.arn})`
+            : `Signed in: ${label}`,
+        });
+        await loadData();
+        if (opts.switchAfter) {
+          const switched = await accountClient.switch(accountId);
+          setSwitchNotice(
+            switched.success
+              ? { type: "success", message: `Switched to ${label}` }
+              : { type: "error", message: switched.error ?? "Could not switch profile." },
+          );
+          await loadData();
+        }
+      } else {
+        setSsoBanner({ kind: "err", text: result.error ?? "Sign-in failed" });
+      }
+    } catch (error: unknown) {
+      if (attempt === loginAttempt.current) {
+        setAwsLoginPrompt(null);
+        setSsoBanner({ kind: "err", text: (error as Error).message });
+      }
+    }
+  };
+
+  const handleCancelAwsLogin = () => {
+    const current = awsLoginPrompt;
+    loginAttempt.current++;
+    setAwsLoginPrompt(null);
+    if (current) {
+      void accountClient.awsLoginCancel(current.accountId);
+    }
+  };
+
+  const handleUseRemoteLogin = () => {
+    const current = awsLoginPrompt;
+    if (!current) {return;}
+    loginAttempt.current++;
+    void accountClient.awsLoginCancel(current.accountId).then(() =>
+      handleAwsLogin(current.accountId, { remote: true }),
+    );
+  };
+
+  const handleConvertLegacy = async (
+    account: LegacyKeyAccount,
+    region: string,
+  ): Promise<{ success: boolean; error?: string }> => {
+    const res = await window.electron.security.convertLegacy(account.id, region);
+    await loadData();
+    if (!res.success) {
+      return { success: false, error: res.error ?? "Conversion failed" };
+    }
+    void handleAwsLogin(account.id, { label: account.name || account.profileName });
+    return { success: true };
+  };
+
+  const handleRemoveLegacy = async (
+    account: LegacyKeyAccount,
+  ): Promise<{ success: boolean; error?: string }> => {
+    const res = await window.electron.security.removeLegacyKeys(account.id);
+    await loadData();
+    return res.success
+      ? { success: true }
+      : { success: false, error: res.error ?? "Could not remove keys" };
+  };
+
+  const handleCloseSecurityNotice = (dontShowAgain: boolean) => {
+    setSecurityNoticeOpen(false);
+    setNoticeDontShow(dontShowAgain);
+    void window.electron.security.setDontShowAgain(dontShowAgain);
+  };
+
+  const handleSignOut = async (accountId: string) => {
+    const acc = accounts.find((a) => a.id === accountId);
+    const label = acc?.name || acc?.profileName || "profile";
+    setSsoBanner(null);
+    const res = await accountClient.signOut(accountId);
+    setSsoBanner(
+      res.success
+        ? { kind: "ok", text: `Signed out: ${label}` }
+        : { kind: "err", text: res.error ?? "Sign-out failed" },
+    );
+    await loadData();
+  };
+
+  const handleSignOutAll = async () => {
+    setSsoBanner(null);
+    const res = await accountClient.signOutAll();
+    setSsoBanner(
+      res.success
+        ? { kind: "ok", text: "Signed out of every profile." }
+        : { kind: "err", text: `Signed out, with problems:\n${res.error ?? ""}` },
+    );
+    await loadData();
+  };
+
+  const handleSignOutOnQuitChange = async (enabled: boolean) => {
+    setSignOutOnQuit(enabled);
+    await window.electron.settings.setSignOutOnQuit(enabled);
+  };
+
   const handleAddAccount = () => {
     setFormMode("add");
     setEditingAccount(undefined);
@@ -144,11 +315,22 @@ const App: React.FC = () => {
     data: AccountFormData,
   ): Promise<{ success: boolean; error?: string }> => {
     try {
-      const result =
-        formMode === "add"
-          ? await accountClient.create(data)
-          : await accountClient.update(data);
-
+      if (formMode === "add") {
+        const created = await accountClient.create(data);
+        if (!created.success) {
+          return { success: false, error: created.error ?? "Unknown error" };
+        }
+        setShowForm(false);
+        await loadData();
+        if (data.authType === "login" && created.data) {
+          // New AWS sign-in profile: go straight to the browser sign-in.
+          void handleAwsLogin(created.data.id, {
+            label: data.displayName || data.profileName,
+          });
+        }
+        return { success: true };
+      }
+      const result = await accountClient.update(data);
       if (result.success) {
         setShowForm(false);
         await loadData();
@@ -192,6 +374,12 @@ const App: React.FC = () => {
             ? `Switched to ${label} — account ${result.identity.account}, ${result.identity.arn}`
             : `Switched to ${label}`;
         setSwitchNotice({ type: "success", message });
+      } else if (result.requiresAwsLogin) {
+        setSwitchNotice({
+          type: "aws_login",
+          accountId: account.id,
+          message: result.error ?? "Sign in to use this profile.",
+        });
       } else if (result.requiresSsoLogin) {
         setSwitchNotice({
           type: "sso_login",
@@ -289,7 +477,7 @@ const App: React.FC = () => {
           <AppHeader
             iconDataUrl={appIconDataUrl}
             title="AWS Profile Manager"
-            subtitle="Switch the default AWS CLI profile, IAM keys, and IAM Identity Center (SSO) from one place."
+            subtitle="Switch the default AWS CLI profile with browser sign-in (AWS sign-in or IAM Identity Center). No long-lived keys."
             activeProfileLabel={activeProfileLabel}
           />
           <MainNav value={mainTab} onChange={setMainTab} />
@@ -297,8 +485,8 @@ const App: React.FC = () => {
           <main style={styles.main}>
             {!encryptionOk && (
               <div style={styles.encWarning}>
-                <strong>Secure storage unavailable.</strong> Account passwords and SSO
-                tokens cannot be saved safely on this system. {encryptionDebug}
+                <strong>Secure storage unavailable.</strong> IAM Identity Center tokens
+                cannot be saved safely on this system. {encryptionDebug}
               </div>
             )}
             {ssoBanner && (
@@ -323,7 +511,7 @@ const App: React.FC = () => {
                 style={
                   switchNotice.type === "success"
                     ? styles.switchBannerOk
-                    : switchNotice.type === "sso_login"
+                    : switchNotice.type === "sso_login" || switchNotice.type === "aws_login"
                       ? styles.switchBannerSso
                       : styles.switchBannerErr
                 }
@@ -341,6 +529,19 @@ const App: React.FC = () => {
                       }}
                     >
                       SSO Login
+                    </button>
+                  )}
+                  {switchNotice.type === "aws_login" && (
+                    <button
+                      type="button"
+                      style={styles.switchBannerCta}
+                      onClick={() => {
+                        const id = switchNotice.accountId;
+                        setSwitchNotice(null);
+                        void handleAwsLogin(id, { switchAfter: true });
+                      }}
+                    >
+                      Sign in and switch
                     </button>
                   )}
                 </div>
@@ -364,6 +565,10 @@ const App: React.FC = () => {
                 onAdd={handleAddAccount}
                 onRefresh={handleRefresh}
                 onSsoLogin={handleSsoLogin}
+                onAwsLogin={(id) => void handleAwsLogin(id)}
+                onOpenLegacy={() => { setSecurityNoticeOpen(true); }}
+                onSignOut={(id) => void handleSignOut(id)}
+                onSignOutAll={() => void handleSignOutAll()}
               />
             ) : null}
             {mainTab === "settings" && dataPaths ? (
@@ -377,6 +582,15 @@ const App: React.FC = () => {
                 onLaunchAtLoginChange={(enabled) =>
                   void handleLaunchAtLoginChange(enabled)
                 }
+                legacyKeyCount={legacyAccounts.length}
+                onOpenLegacy={() => { setSecurityNoticeOpen(true); }}
+                signOutOnQuit={signOutOnQuit}
+                onSignOutOnQuitChange={(enabled) => void handleSignOutOnQuitChange(enabled)}
+                onSignOutAll={() => {
+                  if (window.confirm("Sign out of every profile?")) {
+                    void handleSignOutAll();
+                  }
+                }}
               />
             ) : null}
             {mainTab === "settings" && !dataPaths ? (
@@ -406,6 +620,34 @@ const App: React.FC = () => {
           })()}
           userCode={ssoDevicePrompt.userCode}
           verificationUri={ssoDevicePrompt.verificationUri}
+        />
+      )}
+
+      {awsLoginPrompt && (
+        <AwsLoginPrompt
+          key={`${awsLoginPrompt.accountId}-${String(awsLoginPrompt.remote)}`}
+          accountLabel={(() => {
+            const row = accounts.find((a) => a.id === awsLoginPrompt.accountId);
+            return row?.name || row?.profileName || "profile";
+          })()}
+          remote={awsLoginPrompt.remote}
+          url={awsLoginPrompt.url}
+          urlOpenable={awsLoginPrompt.openable}
+          onSubmitCode={(code) =>
+            accountClient.awsLoginSubmitCode(awsLoginPrompt.accountId, code)
+          }
+          onUseRemote={handleUseRemoteLogin}
+          onCancel={handleCancelAwsLogin}
+        />
+      )}
+
+      {securityNoticeOpen && (
+        <SecurityNoticeDialog
+          legacyAccounts={legacyAccounts}
+          onConvert={handleConvertLegacy}
+          onRemove={handleRemoveLegacy}
+          initialDontShowAgain={noticeDontShow}
+          onClose={handleCloseSecurityNotice}
         />
       )}
 

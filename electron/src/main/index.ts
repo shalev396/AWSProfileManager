@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog } from 'electron';
+import { app, BrowserWindow, dialog, session, shell } from 'electron';
 import * as path from 'path';
 import electronUpdater, { type AppUpdater } from 'electron-updater';
 import log from 'electron-log';
@@ -17,6 +17,14 @@ import type { AccountSummary } from './accounts/types';
 import type { TrayAccount } from './trayManager';
 import { offerOpenAtLoginOnFirstRun } from './launchAtLoginPrompt';
 import { setApplicationMenu } from './applicationMenu';
+import { isAppRendererUrl } from './security/rendererLocation';
+import { isAllowedExternalUrl } from './security/externalUrls';
+import {
+  getBoolSetting,
+  migrateSecurityNoticeSetting,
+  SETTING_SIGN_OUT_ON_QUIT,
+} from './settings/kvSettings';
+import { getReauthStatus } from '../shared/reauth';
 
 let mainWindow: BrowserWindow | null = null;
 let trayManager: TrayManager | null = null;
@@ -31,7 +39,38 @@ if (process.platform === 'win32') {
   app.setAppUserModelId(APP_USER_MODEL_ID);
 }
 
+/** Development only: run against a throwaway data dir instead of the installed app's data. */
+if (!app.isPackaged && process.env.APM_DEV_USER_DATA) {
+  app.setPath('userData', process.env.APM_DEV_USER_DATA);
+}
+
 log.transports.file.level = 'info';
+
+/**
+ * Lock down every web contents: no in-app navigation away from the bundled renderer, no new
+ * windows (allowlisted https links go to the OS browser instead), no <webview>.
+ */
+app.on('web-contents-created', (_event, contents) => {
+  const blockNavigation = (event: Electron.Event, url: string) => {
+    if (!isAppRendererUrl(url)) {
+      event.preventDefault();
+      log.warn('[security] blocked navigation to', url);
+    }
+  };
+  contents.on('will-navigate', blockNavigation);
+  contents.on('will-redirect', blockNavigation);
+  contents.on('will-attach-webview', (event) => {
+    event.preventDefault();
+  });
+  contents.setWindowOpenHandler(({ url }) => {
+    if (isAllowedExternalUrl(url)) {
+      void shell.openExternal(url);
+    } else {
+      log.warn('[security] blocked window.open to', url);
+    }
+    return { action: 'deny' };
+  });
+});
 
 /** Focus the one main window (tray “Manage”, shortcut, or second app launch). */
 function showExistingMainWindow(): void {
@@ -62,6 +101,10 @@ function createWindow(iconImage: Electron.NativeImage | null): void {
       preload: path.join(__dirname, '../preload/index.js'),
       nodeIntegration: false,
       contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
+      webviewTag: false,
+      spellcheck: false,
     },
   };
   if (iconImage && !iconImage.isEmpty()) {
@@ -99,14 +142,30 @@ async function updateTray(): Promise<void> {
   if (!trayManager) {return;}
 
   const svc = getAccountService();
-  const summaries = svc.listSummaries();
+  const summaries = await svc.listSummaries();
   const activeAccountId = svc.getActiveAccountId();
 
+  const now = Date.now();
+  const reauthTextFor = (s: AccountSummary): string | undefined => {
+    if (s.authType === 'iam' || (s.authType === 'login' && !s.signedIn)) {
+      return s.authType === 'login' ? 'Signed out – open the app to sign in' : undefined;
+    }
+    const exp = s.authType === 'login' ? s.sessionExpiresAt : s.expiresAt;
+    const st = getReauthStatus(exp, now, { estimated: s.sessionExpiryEstimated === true });
+    if (st.state === 'unknown') {
+      return undefined;
+    }
+    return st.state === 'expired'
+      ? 'Signed out – open the app to sign in'
+      : `${st.state === 'warn' ? '⚠ ' : ''}Re-authenticate in ${st.countdown}`;
+  };
   const accountsForTray: TrayAccount[] = summaries.map((s: AccountSummary) => ({
     id: s.id,
     profileName: s.profileName,
     displayName: s.name,
     authType: s.authType,
+    ...(s.signedIn !== undefined ? { signedIn: s.signedIn } : {}),
+    ...(reauthTextFor(s) !== undefined ? { reauthText: reauthTextFor(s) } : {}),
     ...(s.logoPath !== undefined && s.logoPath !== null && s.logoPath !== ''
       ? { logoPath: s.logoPath }
       : {}),
@@ -124,7 +183,9 @@ async function updateTray(): Promise<void> {
         if (result.error) {
           const msg = result.requiresSsoLogin
             ? `${result.error} Open the app and use SSO Login.`
-            : result.error;
+            : result.requiresAwsLogin
+              ? `${result.error} Open the app to sign in.`
+              : result.error;
           trayManager?.showNotification('Error', msg);
         } else {
           trayManager?.showNotification('AWS Profile Switched', `Active profile: ${label}`);
@@ -169,15 +230,34 @@ if (!gotSingleInstanceLock) {
         app.dock.setIcon(appIcon);
       }
 
+      // The renderer needs no camera, notifications, geolocation, etc.
+      // Only clipboard writes (the "Copy URL" button) are allowed.
+      session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+        callback(permission === 'clipboard-sanitized-write');
+      });
+      session.defaultSession.setPermissionCheckHandler(
+        (_wc, permission) => permission === 'clipboard-sanitized-write',
+      );
+
       openDatabase();
+      migrateSecurityNoticeSetting();
 
       await ensureAwsDir();
       setTrayUpdateCallback(updateTray);
+      // A background check read the session length from IAM: refresh the cards and the tray.
+      getAccountService().onSessionInfoChanged(() => {
+        notifyRendererStateChanged();
+        void updateTray().catch(() => undefined);
+      });
 
       trayManager = new TrayManager();
       trayManager.createTray();
 
       await updateTray();
+      // Keeps the "re-authenticate in …" countdown in the tray menu current.
+      setInterval(() => {
+        void updateTray().catch(() => undefined);
+      }, 60_000);
 
       createWindow(appIcon);
       setupIpcHandlers(mainWindow);
@@ -235,8 +315,38 @@ if (!gotSingleInstanceLock) {
 
   app.on('window-all-closed', () => {});
 
-  app.on('before-quit', () => {
+  let quitSignOutDone = false;
+
+  app.on('before-quit', (event) => {
     isQuitting = true;
+    let signOutOnQuit = false;
+    try {
+      signOutOnQuit = !quitSignOutDone && getBoolSetting(SETTING_SIGN_OUT_ON_QUIT, false);
+    } catch {
+      /* database not open (e.g. second instance quitting) */
+    }
+    if (signOutOnQuit) {
+      // Sign out of every profile before exiting, then quit for real (bounded wait).
+      event.preventDefault();
+      quitSignOutDone = true;
+      const timeout = new Promise<void>((resolve) => setTimeout(resolve, 20_000));
+      void Promise.race([
+        getAccountService()
+          .signOutAll()
+          .then(({ errors }) => {
+            if (errors.length > 0) {
+              log.warn('[quit] sign-out finished with errors', errors);
+            }
+          })
+          .catch((e: unknown) => {
+            log.error('[quit] sign-out failed', e);
+          }),
+        timeout,
+      ]).finally(() => {
+        app.quit();
+      });
+      return;
+    }
     if (trayManager) {
       trayManager.destroy();
     }

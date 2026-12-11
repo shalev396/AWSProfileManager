@@ -1,7 +1,17 @@
 import React, { useState, useEffect } from "react";
 import type { Account } from "../types";
 import { getAccountInitials } from "../utils/initials";
-import { getSsoSessionStatus, getSsoUrgency } from "../utils/ssoExpiryLabel";
+import {
+  formatSessionLength,
+  getReauthStatus,
+  getSsoSessionStatus,
+  getSsoUrgency,
+} from "../utils/ssoExpiryLabel";
+
+/** Session length for hints; falls back to the AWS default. */
+function sessionLengthText(seconds: number | undefined): string {
+  return formatSessionLength(seconds ?? 12 * 60 * 60);
+}
 
 const LogoImage: React.FC<{
   logoPath: string;
@@ -31,6 +41,12 @@ interface AccountListProps {
   onAdd: () => void;
   onRefresh: () => void;
   onSsoLogin: (accountId: string) => void;
+  /** AWS sign-in: run `aws login` for this account. */
+  onAwsLogin: (accountId: string) => void;
+  /** Open the legacy access-key migration dialog. */
+  onOpenLegacy: () => void;
+  onSignOut: (accountId: string) => void;
+  onSignOutAll: () => void;
 }
 
 const purple = {
@@ -50,6 +66,10 @@ const AccountList: React.FC<AccountListProps> = ({
   onAdd,
   onRefresh,
   onSsoLogin,
+  onAwsLogin,
+  onOpenLegacy,
+  onSignOut,
+  onSignOutAll,
 }) => {
   const [nowTick, setNowTick] = useState(() => Date.now());
   const hasSso = accounts.some((a) => a.authType === "sso");
@@ -76,6 +96,24 @@ const AccountList: React.FC<AccountListProps> = ({
           >
             Refresh
           </button>
+          {accounts.some((a) => a.authType !== "iam") ? (
+            <button
+              type="button"
+              style={styles.buttonDangerOutline}
+              title="aws logout --all and delete every IAM Identity Center token"
+              onClick={() => {
+                if (
+                  window.confirm(
+                    "Sign out of every profile?\n\nThis runs aws logout --all and deletes all IAM Identity Center tokens. Tools already holding a credential can use it until it expires (15 minutes for AWS sign-in).",
+                  )
+                ) {
+                  onSignOutAll();
+                }
+              }}
+            >
+              Sign out of everything
+            </button>
+          ) : null}
           <button type="button" style={styles.buttonPrimary} onClick={onAdd}>
             + Add account
           </button>
@@ -106,6 +144,19 @@ const AccountList: React.FC<AccountListProps> = ({
               account.authType === "sso"
                 ? getSsoSessionStatus(account.expiresAt, nowTick)
                 : null;
+            // Time until the user has to sign in again in the browser.
+            const reauth =
+              account.authType === "login"
+                ? getReauthStatus(account.sessionExpiresAt, nowTick, {
+                    estimated: account.sessionExpiryEstimated === true,
+                  })
+                : account.authType === "sso"
+                  ? getReauthStatus(account.expiresAt, nowTick)
+                  : null;
+            const loginSignedIn =
+              account.authType === "login" &&
+              account.signedIn === true &&
+              reauth?.state !== "expired";
 
             return (
               <div
@@ -151,10 +202,16 @@ const AccountList: React.FC<AccountListProps> = ({
                         style={
                           account.authType === "sso"
                             ? styles.badgeSso
-                            : styles.badgeIam
+                            : account.authType === "login"
+                              ? styles.badgeLogin
+                              : styles.badgeIam
                         }
                       >
-                        {account.authType === "sso" ? "SSO" : "IAM keys"}
+                        {account.authType === "sso"
+                          ? "SSO"
+                          : account.authType === "login"
+                            ? "AWS sign-in"
+                            : "Legacy keys"}
                       </span>
                     </div>
                   </div>
@@ -162,8 +219,44 @@ const AccountList: React.FC<AccountListProps> = ({
 
                 {account.authType === "iam" ? (
                   <div style={styles.iamStrip}>
-                    Uses access keys stored in this app (encrypted) and written
-                    to your AWS credentials file when active.
+                    Uses a long-lived access key, which is no longer supported.
+                    This profile can&apos;t be activated. Convert it to AWS sign-in
+                    or remove the key from this computer.
+                  </div>
+                ) : null}
+
+                {account.authType === "login" ? (
+                  <div
+                    title={loginSignedIn ? account.sessionDurationDetail : undefined}
+                    data-session-duration-verified={
+                      loginSignedIn ? String(account.sessionDurationVerified === true) : undefined
+                    }
+                    style={{
+                      ...styles.ssoStrip,
+                      ...(!loginSignedIn
+                        ? styles.ssoStripBad
+                        : reauth?.state === "warn"
+                          ? styles.ssoStripSoon
+                          : styles.ssoStripOk),
+                    }}
+                  >
+                    <div style={styles.ssoPrimary}>
+                      {loginSignedIn ? reauth?.label ?? "Signed in" : "Signed out – Sign in"}
+                      {loginSignedIn && account.sessionDurationVerified !== true ? (
+                        <span style={styles.unverifiedMark} aria-label="Session length not verified">
+                          {" "}ⓘ
+                        </span>
+                      ) : null}
+                    </div>
+                    <div style={styles.ssoHint}>
+                      {!loginSignedIn
+                        ? "Sign in once in your browser; the AWS CLI then refreshes your credentials automatically."
+                        : reauth?.state === "warn"
+                          ? `Your sign-in ends soon. Use Sign in again to start a new session (${sessionLengthText(account.sessionDurationSeconds)}).`
+                          : account.sessionDurationVerified === true
+                            ? `Session length ${sessionLengthText(account.sessionDurationSeconds)}, read from IAM. Credentials refresh automatically until then.`
+                            : "Using the AWS default of 12 hours (couldn't verify; hover for details)."}
+                    </div>
                   </div>
                 ) : null}
 
@@ -173,18 +266,55 @@ const AccountList: React.FC<AccountListProps> = ({
                       ...styles.ssoStrip,
                       ...(urgency === "expired" || urgency === "missing"
                         ? styles.ssoStripBad
-                        : {}),
-                      ...(urgency === "soon" ? styles.ssoStripSoon : {}),
-                      ...(urgency === "ok" ? styles.ssoStripOk : {}),
+                        : reauth?.state === "warn"
+                          ? styles.ssoStripSoon
+                          : styles.ssoStripOk),
                     }}
                   >
-                    <div style={styles.ssoPrimary}>{ssoStatus.primary}</div>
+                    <div style={styles.ssoPrimary}>
+                      {urgency === "missing"
+                        ? ssoStatus.primary
+                        : urgency === "expired"
+                          ? "Signed out – Sign in"
+                          : reauth?.label ?? ssoStatus.primary}
+                    </div>
                     {ssoStatus.hint ? (
                       <div style={styles.ssoHint}>{ssoStatus.hint}</div>
                     ) : null}
                   </div>
                 ) : null}
 
+                {account.authType === "iam" ? (
+                <div style={styles.actions}>
+                  <button
+                    type="button"
+                    style={styles.btnPrimaryWide}
+                    onClick={onOpenLegacy}
+                  >
+                    Convert or remove key…
+                  </button>
+                  <div style={styles.rowActions}>
+                    <button
+                      type="button"
+                      style={styles.btnDanger}
+                      title="Delete account and remove its key from this computer"
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            `Delete profile "${account.profileName}"?
+
+Its access key is removed from this computer (app database, ~/.aws files and backups). Deactivate the key in the IAM console as well.`,
+                          )
+                        ) {
+                          onDelete(account.id);
+                        }
+                      }}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+                ) : (
                 <div style={styles.actions}>
                   {!isActive ? (
                     <button
@@ -220,6 +350,25 @@ const AccountList: React.FC<AccountListProps> = ({
                       </button>
                     )
                   ) : null}
+                  {account.authType === "login" ? (
+                    <button
+                      type="button"
+                      style={loginSignedIn ? styles.btnSsoOutline : styles.btnSsoWide}
+                      onClick={() => { onAwsLogin(account.id); }}
+                    >
+                      {loginSignedIn ? "Sign in again" : "Sign in"}
+                    </button>
+                  ) : null}
+                  {loginSignedIn ||
+                  (account.authType === "sso" && (urgency === "ok" || urgency === "soon")) ? (
+                    <button
+                      type="button"
+                      style={styles.btnSignOut}
+                      onClick={() => { onSignOut(account.id); }}
+                    >
+                      Sign out
+                    </button>
+                  ) : null}
                   <div style={styles.rowActions}>
                     <button
                       type="button"
@@ -231,11 +380,13 @@ const AccountList: React.FC<AccountListProps> = ({
                     <button
                       type="button"
                       style={styles.btnDanger}
-                      title="Delete account"
+                      title="Remove this profile from the app (also signs it out)"
                       onClick={() => {
                         if (
                           window.confirm(
-                            `Delete profile "${account.profileName}"?`,
+                            `Delete profile "${account.profileName}"?
+
+It is signed out and removed from the app and from your AWS config file.`,
                           )
                         ) {
                           onDelete(account.id);
@@ -246,6 +397,7 @@ const AccountList: React.FC<AccountListProps> = ({
                     </button>
                   </div>
                 </div>
+                )}
               </div>
             );
           })}
@@ -411,8 +563,16 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 600,
     padding: "4px 8px",
     borderRadius: "999px",
-    background: "#f3f4f6",
-    color: "#4b5563",
+    background: "#fee2e2",
+    color: "#991b1b",
+  },
+  badgeLogin: {
+    fontSize: "11px",
+    fontWeight: 600,
+    padding: "4px 8px",
+    borderRadius: "999px",
+    background: "#ede9fe",
+    color: "#5b21b6",
   },
   badgeSso: {
     fontSize: "11px",
@@ -425,11 +585,11 @@ const styles: Record<string, React.CSSProperties> = {
   iamStrip: {
     fontSize: "12px",
     lineHeight: 1.45,
-    color: "#64748b",
+    color: "#991b1b",
     padding: "10px 12px",
-    background: "#f8fafc",
+    background: "#fef2f2",
     borderRadius: "10px",
-    border: "1px solid #e2e8f0",
+    border: "1px solid #fecaca",
   },
   ssoStrip: {
     padding: "10px 12px",
@@ -454,6 +614,11 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 600,
     color: "#334155",
     lineHeight: 1.35,
+  },
+  unverifiedMark: {
+    color: "#94a3b8",
+    fontWeight: 500,
+    cursor: "help",
   },
   ssoHint: {
     marginTop: "4px",
@@ -518,6 +683,27 @@ const styles: Record<string, React.CSSProperties> = {
     background: purple.bg,
     color: purple.text,
     border: `1px solid ${purple.border}`,
+    borderRadius: "8px",
+    fontSize: "13px",
+    fontWeight: 600,
+    cursor: "pointer",
+  },
+  buttonDangerOutline: {
+    padding: "10px 18px",
+    background: "#fff",
+    color: "#b91c1c",
+    border: "1px solid #fecaca",
+    borderRadius: "8px",
+    fontSize: "14px",
+    fontWeight: 600,
+    cursor: "pointer",
+  },
+  btnSignOut: {
+    width: "100%",
+    padding: "8px 14px",
+    background: "#fff",
+    color: "#b91c1c",
+    border: "1px solid #fecaca",
     borderRadius: "8px",
     fontSize: "13px",
     fontWeight: 600,

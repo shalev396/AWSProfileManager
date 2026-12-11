@@ -1,22 +1,41 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { SsoDeviceAuthorizationEvent } from "../renderer/types";
+import type {
+  AwsLoginUrlEvent,
+  SsoDeviceAuthorizationEvent,
+} from "../renderer/types";
 
-export interface AccountFormPayload {
+type Result<T = object> = { success: boolean; error?: string } & Partial<T>;
+
+export type AwsCliStatusPayload =
+  | { installed: false; minVersion: string }
+  | {
+      installed: true;
+      version: string;
+      path: string;
+      supported: boolean;
+      minVersion: string;
+    };
+
+export interface LegacyKeyAccountPayload {
+  id: string;
+  name: string;
   profileName: string;
-  authType: "iam" | "sso";
-  accessKeyId: string;
-  secretAccessKey: string;
-  ssoStartUrl?: string;
-  ssoAccountId?: string;
-  ssoRoleName?: string;
-  ssoRegion?: string;
-  ssoSessionName?: string;
   region: string;
-  output: string;
-  logoPath?: string;
-  displayName?: string;
+  accessKeyIdMasked: string | null;
+  keysOnDisk: boolean;
+  isActive: boolean;
 }
 
+export interface CallerIdentityPayload {
+  account: string;
+  arn: string;
+  userId?: string;
+}
+
+/**
+ * Renderer-facing API. There is intentionally no way to submit AWS access keys: profiles get
+ * credentials only through AWS sign-in (`aws login`) or IAM Identity Center.
+ */
 export interface ElectronAPI {
   accounts: {
     list: () => Promise<{ success: boolean; data?: unknown[]; error?: string }>;
@@ -27,28 +46,23 @@ export interface ElectronAPI {
     }>;
     getForEdit: (accountId: string) => Promise<{
       success: boolean;
-      data?: { summary: unknown; accessKeyId?: string };
+      data?: { summary: unknown };
       error?: string;
     }>;
-    createIam: (
-      data: Omit<
-        AccountFormPayload,
-        | "authType"
-        | "ssoStartUrl"
-        | "ssoAccountId"
-        | "ssoRoleName"
-        | "ssoRegion"
-        | "ssoSessionName"
-      > & {
-        profileName: string;
-        displayName?: string;
-        accessKeyId: string;
-        secretAccessKey: string;
-        region: string;
-        output: string;
-        logoPath?: string;
-      },
-    ) => Promise<{ success: boolean; data?: { id: string }; error?: string }>;
+    createLogin: (data: {
+      profileName: string;
+      displayName?: string;
+      region: string;
+      output: string;
+      logoPath?: string;
+    }) => Promise<{ success: boolean; data?: { id: string }; error?: string }>;
+    updateLogin: (data: {
+      id: string;
+      displayName?: string;
+      region: string;
+      output: string;
+      logoPath?: string;
+    }) => Promise<{ success: boolean; error?: string }>;
     createSso: (data: {
       profileName: string;
       displayName?: string;
@@ -61,15 +75,6 @@ export interface ElectronAPI {
       output: string;
       logoPath?: string;
     }) => Promise<{ success: boolean; data?: { id: string }; error?: string }>;
-    updateIam: (data: {
-      id: string;
-      displayName?: string;
-      accessKeyId?: string;
-      secretAccessKey?: string;
-      region: string;
-      output: string;
-      logoPath?: string;
-    }) => Promise<{ success: boolean; error?: string }>;
     updateSso: (data: {
       id: string;
       displayName?: string;
@@ -89,13 +94,14 @@ export interface ElectronAPI {
       success: boolean;
       error?: string;
       requiresSsoLogin?: boolean;
+      requiresAwsLogin?: boolean;
       verified?: boolean;
-      identity?: { account: string; arn: string; userId?: string };
+      identity?: CallerIdentityPayload;
     }>;
     verify: (accountId: string) => Promise<{
       success: boolean;
       error?: string;
-      identity?: { account: string; arn: string; userId: string };
+      identity?: CallerIdentityPayload;
     }>;
     ssoLogin: (accountId: string) => Promise<{
       success: boolean;
@@ -105,6 +111,46 @@ export interface ElectronAPI {
     onSsoDeviceAuthorization: (
       callback: (payload: SsoDeviceAuthorizationEvent) => void,
     ) => () => void;
+    /** Runs `aws login` for an AWS sign-in account (remote = paste-code flow). */
+    awsLogin: (
+      accountId: string,
+      opts: { remote: boolean },
+    ) => Promise<Result<{ identity: CallerIdentityPayload }>>;
+    awsLoginSubmitCode: (accountId: string, code: string) => Promise<Result>;
+    awsLoginCancel: (accountId: string) => Promise<Result>;
+    onAwsLoginUrl: (callback: (payload: AwsLoginUrlEvent) => void) => () => void;
+    /** AWS sign-in: `aws logout`; SSO: delete stored tokens and the SSO cache file. */
+    signOut: (accountId: string) => Promise<Result>;
+    /** `aws logout --all` plus every IAM Identity Center profile. */
+    signOutAll: () => Promise<Result>;
+  };
+  settings: {
+    getSignOutOnQuit: () => Promise<{ success: boolean; data?: boolean }>;
+    setSignOutOnQuit: (enabled: boolean) => Promise<Result>;
+  };
+  aws: {
+    cliStatus: (force?: boolean) => Promise<{
+      success: boolean;
+      data?: AwsCliStatusPayload;
+      error?: string;
+    }>;
+  };
+  /** First-run security notice and legacy access-key migration. */
+  security: {
+    getNoticeState: () => Promise<{
+      success: boolean;
+      data?: { dontShowAgain: boolean; legacyAccounts: LegacyKeyAccountPayload[] };
+      error?: string;
+    }>;
+    /** Persist the "Don't show this again" checkbox (the only stored notice state). */
+    setDontShowAgain: (dontShow: boolean) => Promise<Result>;
+    removeLegacyKeys: (
+      accountId: string,
+    ) => Promise<{ success: boolean; data?: { filesChanged: string[] }; error?: string }>;
+    convertLegacy: (
+      accountId: string,
+      region: string,
+    ) => Promise<{ success: boolean; data?: { filesChanged: string[] }; error?: string }>;
   };
   profiles: {
     listFromAws: () => Promise<{
@@ -135,7 +181,18 @@ export interface ElectronAPI {
     setLaunchAtLogin: (enabled: boolean) => Promise<{ success: true }>;
     getAppVersion: () => Promise<{ version: string }>;
     getAppIconDataUrl: () => Promise<string | null>;
+    /** Opens an allowlisted https URL (AWS docs/console, project site) in the OS browser. */
+    openExternal: (url: string) => Promise<{ success: boolean }>;
   };
+}
+
+/** Payloads come from our own main process; the callback's parameter type documents the shape. */
+function subscribe(channel: string, callback: (payload: never) => void): () => void {
+  const handler = (_event: unknown, payload: unknown) => {
+    callback(payload as never);
+  };
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
 }
 
 const api: ElectronAPI = {
@@ -144,25 +201,41 @@ const api: ElectronAPI = {
     getActive: () => ipcRenderer.invoke("accounts:getActive"),
     getForEdit: (accountId) =>
       ipcRenderer.invoke("accounts:getForEdit", accountId),
-    createIam: (data) => ipcRenderer.invoke("accounts:createIam", data),
+    createLogin: (data) => ipcRenderer.invoke("accounts:createLogin", data),
+    updateLogin: (data) => ipcRenderer.invoke("accounts:updateLogin", data),
     createSso: (data) => ipcRenderer.invoke("accounts:createSso", data),
-    updateIam: (data) => ipcRenderer.invoke("accounts:updateIam", data),
     updateSso: (data) => ipcRenderer.invoke("accounts:updateSso", data),
     delete: (accountId) => ipcRenderer.invoke("accounts:delete", accountId),
     switch: (accountId) => ipcRenderer.invoke("accounts:switch", accountId),
     verify: (accountId) => ipcRenderer.invoke("accounts:verify", accountId),
     ssoLogin: (accountId) => ipcRenderer.invoke("accounts:ssoLogin", accountId),
-    onSsoDeviceAuthorization: (callback) => {
-      const handler = (
-        _event: unknown,
-        payload: SsoDeviceAuthorizationEvent,
-      ) => {
-        callback(payload);
-      };
-      ipcRenderer.on("accounts:ssoDeviceAuthorization", handler);
-      return () =>
-        ipcRenderer.removeListener("accounts:ssoDeviceAuthorization", handler);
-    },
+    onSsoDeviceAuthorization: (callback) =>
+      subscribe("accounts:ssoDeviceAuthorization", callback),
+    awsLogin: (accountId, opts) =>
+      ipcRenderer.invoke("accounts:awsLogin", accountId, opts),
+    awsLoginSubmitCode: (accountId, code) =>
+      ipcRenderer.invoke("accounts:awsLoginSubmitCode", accountId, code),
+    awsLoginCancel: (accountId) =>
+      ipcRenderer.invoke("accounts:awsLoginCancel", accountId),
+    onAwsLoginUrl: (callback) => subscribe("accounts:awsLoginUrl", callback),
+    signOut: (accountId) => ipcRenderer.invoke("accounts:signOut", accountId),
+    signOutAll: () => ipcRenderer.invoke("accounts:signOutAll"),
+  },
+  settings: {
+    getSignOutOnQuit: () => ipcRenderer.invoke("settings:getSignOutOnQuit"),
+    setSignOutOnQuit: (enabled) =>
+      ipcRenderer.invoke("settings:setSignOutOnQuit", enabled),
+  },
+  aws: {
+    cliStatus: (force) => ipcRenderer.invoke("aws:cliStatus", force === true),
+  },
+  security: {
+    getNoticeState: () => ipcRenderer.invoke("security:getNoticeState"),
+    setDontShowAgain: (dontShow) => ipcRenderer.invoke("security:setDontShowAgain", dontShow),
+    removeLegacyKeys: (accountId) =>
+      ipcRenderer.invoke("security:removeLegacyKeys", accountId),
+    convertLegacy: (accountId, region) =>
+      ipcRenderer.invoke("security:convertLegacy", accountId, region),
   },
   profiles: {
     listFromAws: () => ipcRenderer.invoke("profiles:listFromAws"),
@@ -189,6 +262,7 @@ const api: ElectronAPI = {
       ipcRenderer.invoke("app:setLaunchAtLogin", enabled),
     getAppVersion: () => ipcRenderer.invoke("app:getAppVersion"),
     getAppIconDataUrl: () => ipcRenderer.invoke("app:getAppIconDataUrl"),
+    openExternal: (url: string) => ipcRenderer.invoke("app:openExternal", url),
   },
 };
 

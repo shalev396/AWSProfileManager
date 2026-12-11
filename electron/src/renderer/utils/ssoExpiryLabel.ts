@@ -71,3 +71,11 @@ export function getSsoSessionStatus(
     hint: `Until ${new Date(expiresAt).toLocaleString()}`,
   };
 }
+
+/**
+ * Countdown until the user must sign in again ("Signed in · re-authenticate in 9h 41m"), for IAM
+ * Identity Center profiles (from `expiresAt`) and AWS sign-in profiles (estimated session end).
+ * Same formatter as the tray menu.
+ */
+export { getReauthStatus, formatSessionLength, REAUTH_WARN_MS } from "../../shared/reauth";
+export type { ReauthStatus, ReauthState } from "../../shared/reauth";
