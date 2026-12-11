@@ -30,7 +30,7 @@ The app appears in the system tray (Windows: bottom right; macOS: menu bar top r
 - **Switch profile:** Click the tray icon and choose an account.
 - **Add or edit accounts:** Tray icon → **Manage Accounts…**
 - **Data location:** Shown at the bottom of the Manage window; you can open that folder from the app.
-- **Local database:** `app-data.sqlite` under Electron **userData** (path shown in the app) stores account metadata and encrypted secrets (`safeStorage`). Logos live in **`logos/`** next to it.
+- **Local database:** `app-data.sqlite` under Electron **userData** (path shown in the app) stores account metadata and, for IAM Identity Center profiles, encrypted tokens (`safeStorage`). The app never stores long-lived AWS access keys; see the root README. Logos live in **`logos/`** next to it.
 - **AWS files:** The active profile is synced to `~/.aws` (macOS/Linux) or `%USERPROFILE%\.aws` (Windows) so the CLI can use it. Backups (`.bak`) are created before changes.
 
 ### Windows
@@ -43,7 +43,7 @@ Tray is menu bar (top right). Closing the window only hides the app; use the tra
 
 ### Linux
 
-Uses system tray if supported. App data uses Electron **userData** (path is shown in the app). Install/configure a **keyring** (e.g. libsecret) so secrets can be encrypted. For AppImage, mark the file executable in your file manager if your OS requires it, then run it.
+Uses system tray if supported. App data uses Electron **userData** (path is shown in the app). Install/configure a **keyring** (e.g. libsecret) so IAM Identity Center tokens can be encrypted. For AppImage, mark the file executable in your file manager if your OS requires it, then run it.
 
 ## Updating
 
