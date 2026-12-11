@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import type { Account } from "../types";
 import { getAccountInitials } from "../utils/initials";
+import { GlobeIcon, InfoIcon } from "./Icons";
 import {
   formatSessionLength,
   getReauthStatus,
@@ -195,7 +196,7 @@ const AccountList: React.FC<AccountListProps> = ({
                     <div style={styles.badgeRow}>
                       {account.region ? (
                         <span style={styles.badgeRegion}>
-                          🌐 {account.region}
+                          <GlobeIcon /> {account.region}
                         </span>
                       ) : null}
                       <span
@@ -244,7 +245,8 @@ const AccountList: React.FC<AccountListProps> = ({
                       {loginSignedIn ? reauth?.label ?? "Signed in" : "Signed out – Sign in"}
                       {loginSignedIn && account.sessionDurationVerified !== true ? (
                         <span style={styles.unverifiedMark} aria-label="Session length not verified">
-                          {" "}ⓘ
+                          {" "}
+                          <InfoIcon />
                         </span>
                       ) : null}
                     </div>

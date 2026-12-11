@@ -5,6 +5,7 @@ import { accountClient } from "../services/accountClient";
 import { api } from "../services/api";
 import AwsCliStatusNotice from "./AwsCliStatusNotice";
 import { LINKS, openLink } from "../links";
+import { CheckIcon, CrossIcon, GlobeIcon, LinkIcon } from "./Icons";
 
 interface SaveAccountResult { success: boolean; error?: string }
 
@@ -153,7 +154,7 @@ const AccountForm: React.FC<AccountFormProps> = ({
   };
 
   const [verifying, setVerifying] = useState(false);
-  const [verifyResult, setVerifyResult] = useState<string | null>(null);
+  const [verifyResult, setVerifyResult] = useState<{ ok: boolean; text: string } | null>(null);
 
   const handleVerify = async () => {
     if (mode !== "edit" || !formData.id) {
@@ -169,14 +170,15 @@ const AccountForm: React.FC<AccountFormProps> = ({
       const result = await accountClient.verify(formData.id);
 
       if (result.success && result.identity) {
-        setVerifyResult(
-          `✓ Verified: ${result.identity.arn} (Account: ${result.identity.account})`,
-        );
+        setVerifyResult({
+          ok: true,
+          text: `Verified: ${result.identity.arn} (Account: ${result.identity.account})`,
+        });
       } else {
-        setVerifyResult(`✗ Error: ${result.error ?? "unknown error"}`);
+        setVerifyResult({ ok: false, text: `Error: ${result.error ?? "unknown error"}` });
       }
     } catch (error: unknown) {
-      setVerifyResult(`✗ Error: ${(error as Error).message}`);
+      setVerifyResult({ ok: false, text: `Error: ${(error as Error).message}` });
     } finally {
       setVerifying(false);
     }
@@ -223,7 +225,10 @@ const AccountForm: React.FC<AccountFormProps> = ({
                 onClick={() => { handleAuthTypeChange("login"); }}
                 disabled={mode === "edit"}
               >
-                <span style={styles.authIcon}>🌐</span> AWS sign-in
+                <span style={styles.authIcon}>
+                  <GlobeIcon />
+                </span>{" "}
+                AWS sign-in
               </button>
               <button
                 type="button"
@@ -234,7 +239,10 @@ const AccountForm: React.FC<AccountFormProps> = ({
                 onClick={() => { handleAuthTypeChange("sso"); }}
                 disabled={mode === "edit"}
               >
-                <span style={styles.authIcon}>🔗</span> IAM Identity Center (SSO)
+                <span style={styles.authIcon}>
+                  <LinkIcon />
+                </span>{" "}
+                IAM Identity Center (SSO)
               </button>
             </div>
             <small style={styles.hint}>
@@ -444,12 +452,10 @@ const AccountForm: React.FC<AccountFormProps> = ({
             <div
               style={{
                 ...styles.verifyResult,
-                ...(verifyResult.startsWith("✓")
-                  ? styles.verifySuccess
-                  : styles.verifyError),
+                ...(verifyResult.ok ? styles.verifySuccess : styles.verifyError),
               }}
             >
-              {verifyResult}
+              {verifyResult.ok ? <CheckIcon /> : <CrossIcon />} {verifyResult.text}
             </div>
           )}
 
