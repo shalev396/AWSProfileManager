@@ -8,7 +8,7 @@ const purple = {
   muted: "#6b7280",
 };
 
-export interface SettingsPanelProps {
+interface SettingsPanelProps {
   appDataDir: string;
   awsConfig: string;
   launchAtLogin: boolean;

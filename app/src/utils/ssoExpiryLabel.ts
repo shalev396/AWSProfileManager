@@ -4,7 +4,7 @@
  * and the TTL (often a few hours) is controlled by IAM Identity Center, not this app.
  */
 
-export type SsoUrgency = "missing" | "expired" | "soon" | "ok";
+type SsoUrgency = "missing" | "expired" | "soon" | "ok";
 
 const SOON_SEC = 2 * 60 * 60;
 
@@ -24,7 +24,7 @@ export function getSsoUrgency(
   return "ok";
 }
 
-export interface SsoSessionStatus {
+interface SsoSessionStatus {
   primary: string;
   hint?: string;
 }

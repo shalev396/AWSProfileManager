@@ -3,10 +3,10 @@
 //! Profiles get credentials only through AWS sign-in (`aws login`) or IAM Identity Center.
 //! Legacy access-key (`iam`) accounts are read-only: they can only be removed or converted.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use rusqlite::Connection;
 use serde::Serialize;
@@ -18,7 +18,12 @@ use crate::aws_cli::{
 };
 use crate::aws_files::{account_id_from_login_session, AwsFiles, SsoCacheParams, SsoProfileParams};
 use crate::db::{self, AccountPatch, AccountRow, AuthType};
+use crate::login_session::SignInTimeSource;
 use crate::secrets::{SecretStore, SsoSecret};
+use crate::session_duration::{
+    check_signin_session_duration, is_check_current, parse_session_duration_check,
+    session_check_key, DEFAULT_SIGNIN_SESSION_SECONDS,
+};
 use crate::sso::{is_oidc_registration_expired, AwsError, SsoClient};
 use crate::time::{iso_from_ms, now_iso, now_ms, parse_iso_ms};
 use crate::Res;
@@ -81,6 +86,15 @@ pub struct AccountSummary {
     /// 'id-token' | 'file-created' | 'file-modified'.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_expiry_source: Option<String>,
+    /// AWS sign-in: session length used for the countdown (from IAM, or the 12 h default).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_duration_seconds: Option<i64>,
+    /// AWS sign-in: true when the session length was read from IAM.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_duration_verified: Option<bool>,
+    /// AWS sign-in: shown on hover, e.g. why the length could not be verified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_duration_detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legacy: Option<bool>,
     pub created_at: String,
@@ -231,6 +245,9 @@ pub struct AccountService {
     sso: SsoClient,
     pub logos_dir: PathBuf,
     logins: Mutex<HashMap<String, SignInEntry>>,
+    self_ref: OnceLock<Weak<AccountService>>,
+    duration_checks: Mutex<HashSet<String>>,
+    session_info_listener: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl AccountService {
@@ -249,6 +266,9 @@ impl AccountService {
             sso: SsoClient::new(),
             logos_dir,
             logins: Mutex::new(HashMap::new()),
+            self_ref: OnceLock::new(),
+            duration_checks: Mutex::new(HashSet::new()),
+            session_info_listener: OnceLock::new(),
         }
     }
 
@@ -375,10 +395,83 @@ impl AccountService {
             s.signed_in = Some(true);
             return;
         };
-        s.signed_in = Some(parse_iso_ms(&est.session_expires_at).is_some_and(|t| t > now));
-        s.session_expires_at = Some(est.session_expires_at);
-        s.session_expiry_estimated = Some(true);
+        let Some(signed_in_ms) = parse_iso_ms(&est.signed_in_at) else {
+            s.signed_in = Some(true);
+            return;
+        };
+        let key = session_check_key(&session);
+        let stored = parse_session_duration_check(
+            self.db(|c| db::get_setting(c, &key))
+                .ok()
+                .flatten()
+                .as_deref(),
+        );
+        let check = stored
+            .as_ref()
+            .filter(|c| c.signed_in_at == est.signed_in_at);
+        let duration = check.map_or(DEFAULT_SIGNIN_SESSION_SECONDS, |c| c.duration_seconds);
+        let expires_ms = signed_in_ms + duration * 1000;
+        let signed_in = expires_ms > now;
+        if signed_in && !is_check_current(stored.as_ref(), &est.signed_in_at, now) {
+            self.schedule_session_duration_check(profile, &session, &est.signed_in_at);
+        }
+        let verified = check.is_some_and(|c| c.verified);
+        s.signed_in = Some(signed_in);
+        s.session_expires_at = Some(iso_from_ms(expires_ms));
+        // Exact only when the length was read from IAM and the sign-in time from the token.
+        s.session_expiry_estimated = Some(!(verified && est.source == SignInTimeSource::IdToken));
         s.session_expiry_source = Some(est.source.as_str().to_string());
+        s.session_duration_seconds = Some(duration);
+        s.session_duration_verified = Some(verified);
+        s.session_duration_detail = Some(check.map_or_else(
+            || {
+                "Checking the session length set in IAM. Using the AWS default of 12 hours until then."
+                    .to_string()
+            },
+            |c| c.detail.clone(),
+        ));
+    }
+
+    /// Registers the shared handle so background work can be started, and the callback run when
+    /// a background session-length check finished (the UI and tray should refresh).
+    pub fn attach(self: &Arc<Self>, on_session_info_changed: impl Fn() + Send + Sync + 'static) {
+        let _ = self.self_ref.set(Arc::downgrade(self));
+        let _ = self
+            .session_info_listener
+            .set(Box::new(on_session_info_changed));
+    }
+
+    /// Reads the session length from IAM in the background (once per browser sign-in; failures
+    /// are retried after 30 minutes) and saves it.
+    fn schedule_session_duration_check(&self, profile: &str, session: &str, signed_in_at: &str) {
+        let Some(svc) = self.self_ref.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let in_flight = format!("{session}|{signed_in_at}");
+        if !self
+            .duration_checks
+            .lock()
+            .expect("lock")
+            .insert(in_flight.clone())
+        {
+            return;
+        }
+        let (profile, key, signed_in_at) = (
+            profile.to_string(),
+            session_check_key(session),
+            signed_in_at.to_string(),
+        );
+        tauri::async_runtime::spawn(async move {
+            let check =
+                check_signin_session_duration(&svc.cli, &profile, &signed_in_at, now_ms()).await;
+            if let Ok(json) = serde_json::to_string(&check) {
+                let _ = svc.db(|c| db::set_setting(c, &key, &json));
+            }
+            svc.duration_checks.lock().expect("lock").remove(&in_flight);
+            if let Some(listener) = svc.session_info_listener.get() {
+                listener();
+            }
+        });
     }
 
     fn is_login_signed_in(&self, profile: &str) -> bool {

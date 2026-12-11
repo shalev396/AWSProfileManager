@@ -170,7 +170,15 @@ pub fn show_main_window(app: &AppHandle) {
 }
 
 fn notify(app: &AppHandle, title: &str, body: &str) {
-    let _ = app.notification().builder().title(title).body(body).show();
+    // `silent` only changes iOS; the desktop backends have no per-notification mute, so the OS
+    // notification settings decide whether a sound plays.
+    let _ = app
+        .notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .silent()
+        .show();
 }
 
 fn on_menu_event(app: &AppHandle, event: MenuEvent) {

@@ -1,6 +1,6 @@
 import React from "react";
 
-export interface AppHeaderProps {
+interface AppHeaderProps {
   iconDataUrl: string | null;
   title: string;
   subtitle: string;

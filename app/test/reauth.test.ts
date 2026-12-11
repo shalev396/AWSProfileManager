@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { formatDurationShort, getReauthStatus } from "../src/utils/reauth";
+import { formatDurationShort, formatSessionLength, getReauthStatus } from "../src/utils/reauth";
 
 const NOW = Date.parse("2026-12-11T20:00:00Z");
 
@@ -31,5 +31,14 @@ describe("re-authentication countdown", () => {
     assert.equal(expired.label, "Signed out – Sign in");
     assert.equal(getReauthStatus(null, NOW).state, "unknown");
     assert.equal(getReauthStatus("garbage", NOW).state, "unknown");
+  });
+});
+
+describe("session length", () => {
+  it("formats hours and days", () => {
+    assert.equal(formatSessionLength(12 * 3600), "12 hours");
+    assert.equal(formatSessionLength(3600), "1 hour");
+    assert.equal(formatSessionLength(5400), "1.5 hours");
+    assert.equal(formatSessionLength(48 * 3600), "2 days");
   });
 });

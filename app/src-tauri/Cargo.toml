@@ -1,6 +1,6 @@
 [package]
 name = "aws-profile-manager"
-version = "1.0.18"
+version = "2.0.0"
 description = "Desktop app to manage and switch AWS CLI profiles"
 authors = ["Shalev Ben Moshe"]
 license = "MIT"

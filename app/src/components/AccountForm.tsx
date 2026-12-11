@@ -6,7 +6,7 @@ import { api } from "../services/api";
 import AwsCliStatusNotice from "./AwsCliStatusNotice";
 import { LINKS, openLink } from "../links";
 
-export interface SaveAccountResult { success: boolean; error?: string }
+interface SaveAccountResult { success: boolean; error?: string }
 
 interface AccountFormProps {
   mode: "add" | "edit";

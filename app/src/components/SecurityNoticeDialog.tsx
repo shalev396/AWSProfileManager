@@ -3,8 +3,9 @@ import type { LegacyKeyAccount } from "../types";
 import { AWS_REGIONS } from "../awsRegions";
 import { LINKS, openLink } from "../links";
 import AwsCliStatusNotice from "./AwsCliStatusNotice";
+import { confirmAction } from "../services/confirm";
 
-export interface SecurityNoticeDialogProps {
+interface SecurityNoticeDialogProps {
   legacyAccounts: LegacyKeyAccount[];
   onConvert: (account: LegacyKeyAccount, region: string) => Promise<{ success: boolean; error?: string }>;
   onRemove: (account: LegacyKeyAccount) => Promise<{ success: boolean; error?: string; filesChanged?: string[] }>;
@@ -41,7 +42,7 @@ const SecurityNoticeDialog: React.FC<SecurityNoticeDialogProps> = ({
       action === "convert"
         ? `Convert "${a.profileName}" to AWS sign-in?\n\nIts access key will be removed from this computer (app database, ~/.aws/credentials and backups), then your browser opens to sign in. The key stays valid in AWS until you deactivate it in the IAM console.`
         : `Remove the access key for "${a.profileName}" from this computer?\n\nThis deletes it from the app database, ~/.aws/credentials (including [default] if it uses the same key) and the .bak backups, and removes the profile from the app. The key stays valid in AWS until you deactivate it in the IAM console.`;
-    if (!window.confirm(what)) {
+    if (!(await confirmAction(what))) {
       return;
     }
     setBusy(a.id);

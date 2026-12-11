@@ -4,11 +4,11 @@
  */
 
 /** Below this the countdown is shown with a warning style. */
-export const REAUTH_WARN_MS = 30 * 60 * 1000;
+const REAUTH_WARN_MS = 30 * 60 * 1000;
 
-export type ReauthState = "ok" | "warn" | "expired" | "unknown";
+type ReauthState = "ok" | "warn" | "expired" | "unknown";
 
-export interface ReauthStatus {
+interface ReauthStatus {
   state: ReauthState;
   /** Milliseconds left (0 when expired, null when unknown). */
   remainingMs: number | null;

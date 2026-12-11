@@ -16,7 +16,7 @@ const purple = {
   tabIdleBg: "#f3e8ff",
 };
 
-export interface MainNavProps {
+interface MainNavProps {
   value: MainTab;
   onChange: (tab: MainTab) => void;
 }

@@ -7,21 +7,23 @@ mod commands;
 mod db;
 mod ini;
 mod login_session;
+mod migrate;
 mod prefs;
 mod reauth;
 mod secrets;
 mod security;
+mod session_duration;
 mod sso;
 mod time;
 mod tray;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_updater::UpdaterExt;
 
 use crate::commands::AppState;
@@ -32,9 +34,12 @@ pub type Res<T> = Result<T, String>;
 const APP_NAME: &str = "AWS Profile Manager";
 /// Upper bound for "sign out when the app quits" before exiting anyway.
 const QUIT_SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Written by the Windows installer when it removed the 1.x start-at-login entry, so the app
+/// registers its own (see windows/hooks.nsh).
+const ENABLE_AUTOSTART_MARKER: &str = "enable-autostart";
 
-/// The Electron app's data directory (`userData`), so existing accounts carry over. Development
-/// builds may point it elsewhere with `APM_DEV_USER_DATA`.
+/// App data (`<app data dir>/<bundle identifier>`). Development builds may point it elsewhere
+/// with `APM_DEV_USER_DATA`.
 fn data_dir(app: &AppHandle) -> PathBuf {
     if cfg!(debug_assertions) {
         if let Some(dir) = std::env::var_os("APM_DEV_USER_DATA").filter(|d| !d.is_empty()) {
@@ -42,12 +47,20 @@ fn data_dir(app: &AppHandle) -> PathBuf {
         }
     }
     app.path()
-        .config_dir()
+        .app_data_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
-        .join(APP_NAME)
+}
+
+/// Where the Electron (1.x) build kept its data: Electron `userData`.
+fn electron_data_dir(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .config_dir()
+        .ok()
+        .map(|d| d.join(migrate::ELECTRON_DATA_DIR_NAME))
 }
 
 fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Result<()> {
+    // Native decorations (the OS title bar); no custom chrome.
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title(APP_NAME)
         .inner_size(960.0, 740.0)
@@ -75,52 +88,60 @@ fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Result<()> {
 
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
+/// Signs out of every profile when "Sign out when the app quits" is on (bounded by a timeout).
+async fn sign_out_if_configured(app: &AppHandle) {
+    let svc = app.state::<AppState>().svc.clone();
+    let sign_out = svc
+        .db(|c| Ok(db::get_bool_setting(c, db::SETTING_SIGN_OUT_ON_QUIT)))
+        .unwrap_or(false);
+    if !sign_out {
+        return;
+    }
+    match tokio::time::timeout(QUIT_SIGN_OUT_TIMEOUT, svc.sign_out_all()).await {
+        Ok(errors) if !errors.is_empty() => {
+            log::warn!("[quit] sign-out finished with errors: {errors:?}")
+        }
+        Ok(_) => {}
+        Err(_) => log::warn!("[quit] sign-out timed out"),
+    }
+}
+
 /// Quits, signing out of every profile first when "Sign out when the app quits" is on.
 pub fn request_quit(app: &AppHandle) {
     if QUITTING.swap(true, Ordering::SeqCst) {
         return;
     }
-    let svc = app.state::<AppState>().svc.clone();
-    let sign_out = svc
-        .db(|c| Ok(db::get_bool_setting(c, db::SETTING_SIGN_OUT_ON_QUIT)))
-        .unwrap_or(false);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if sign_out {
-            match tokio::time::timeout(QUIT_SIGN_OUT_TIMEOUT, svc.sign_out_all()).await {
-                Ok(errors) if !errors.is_empty() => {
-                    log::warn!("[quit] sign-out finished with errors: {errors:?}")
-                }
-                Ok(_) => {}
-                Err(_) => log::warn!("[quit] sign-out timed out"),
-            }
-        }
+        sign_out_if_configured(&app).await;
         app.exit(0);
     });
 }
 
-/// First run of an installed build: ask whether to start at login (hidden, in the tray).
-fn offer_open_at_login(app: &AppHandle, data_dir: PathBuf) {
-    if prefs::load(&data_dir).open_at_login_prompt_completed {
+/// Start-at-login carried over from 1.x by the Windows installer.
+fn apply_autostart_marker(app: &AppHandle, data_dir: &Path) {
+    let marker = data_dir.join(ENABLE_AUTOSTART_MARKER);
+    if !marker.exists() {
         return;
     }
+    let _ = std::fs::remove_file(&marker);
     if cfg!(debug_assertions) {
-        prefs::update(&data_dir, |p| p.open_at_login_prompt_completed = true);
         return;
     }
-    let handle = app.clone();
-    app.dialog()
-        .message("The app stays in the system tray; the window stays hidden until you open it. You can change this anytime in the app.")
-        .title("Start AWS Profile Manager when you sign in to this computer?")
-        .buttons(MessageDialogButtons::OkCancelCustom("Yes".into(), "No".into()))
-        .show(move |yes| {
-            prefs::update(&data_dir, |p| p.open_at_login_prompt_completed = true);
-            commands::set_launch_at_login(&handle, &data_dir, yes);
-        });
+    match app.autolaunch().enable() {
+        Ok(()) => {
+            prefs::update(data_dir, |p| {
+                p.open_at_login = true;
+                p.open_at_login_prompt_completed = true;
+            });
+        }
+        Err(e) => log::warn!("[autostart] could not carry over start at login: {e}"),
+    }
 }
 
 /// Signed updates (tauri-plugin-updater verifies every download against the minisign public key
-/// in tauri.conf.json). Disabled until a real key is configured.
+/// in tauri.conf.json). Disabled until a real key is configured. A found update is offered in
+/// the window (`app:updateAvailable`); nothing is installed until the user asks.
 fn check_for_updates(app: &AppHandle) {
     if cfg!(debug_assertions) {
         return;
@@ -143,64 +164,77 @@ fn check_for_updates(app: &AppHandle) {
             Ok(updater) => updater.check().await,
             Err(e) => Err(e),
         };
-        let update = match update {
-            Ok(Some(u)) => u,
-            Ok(None) => return,
-            Err(e) => {
-                log::warn!("[updater] check failed: {e}");
-                return;
-            }
-        };
-        let version = update.version.clone();
-        if let Err(e) = update.download_and_install(|_, _| {}, || {}).await {
-            log::warn!("[updater] install failed: {e}");
-            return;
-        }
-        let handle = app.clone();
-        app.dialog()
-            .message(format!(
-                "Version {version} has been installed. Restart now?"
-            ))
-            .title("Update Ready")
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "Restart Now".into(),
-                "Later".into(),
-            ))
-            .show(move |restart| {
-                if restart {
-                    let svc = handle.state::<AppState>().svc.clone();
-                    let sign_out = svc
-                        .db(|c| Ok(db::get_bool_setting(c, db::SETTING_SIGN_OUT_ON_QUIT)))
-                        .unwrap_or(false);
-                    let handle = handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        if sign_out {
-                            let _ = tokio::time::timeout(QUIT_SIGN_OUT_TIMEOUT, svc.sign_out_all())
-                                .await;
-                        }
-                        handle.restart();
-                    });
+        match update {
+            Ok(Some(update)) => {
+                let version = update.version.clone();
+                if let Ok(mut pending) = app.state::<AppState>().pending_update.lock() {
+                    *pending = Some(update);
                 }
-            });
+                let _ = app.emit(
+                    "app:updateAvailable",
+                    serde_json::json!({ "version": version }),
+                );
+            }
+            Ok(None) => {}
+            Err(e) => log::warn!("[updater] check failed: {e}"),
+        }
     });
+}
+
+/// Downloads and installs the pending update, then restarts (on Windows the installer closes
+/// the app itself and starts the new version).
+pub async fn install_pending_update(app: &AppHandle) -> Res<()> {
+    let update = app
+        .state::<AppState>()
+        .pending_update
+        .lock()
+        .map_err(|_| "Update state unavailable".to_string())?
+        .take()
+        .ok_or("No update is available.")?;
+    sign_out_if_configured(app).await;
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| e.to_string())?;
+    app.restart();
 }
 
 fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = data_dir(app);
-    let conn = db::open(&data_dir.join("app-data.sqlite"))?;
+    if let Some(electron_dir) = electron_data_dir(app) {
+        match migrate::import_electron_data(&electron_dir, &data_dir) {
+            Ok(migrate::ImportOutcome::Imported { accounts }) => log::info!(
+                "[migrate] imported {accounts} profile(s) from {}",
+                electron_dir.display()
+            ),
+            Ok(_) => {}
+            Err(e) => log::error!("[migrate] could not import 1.x data: {e}"),
+        }
+    }
+    if cfg!(debug_assertions) {
+        // The OS start-up entry is never touched in development; skip the first-run question.
+        prefs::update(&data_dir, |p| p.open_at_login_prompt_completed = true);
+    }
+    apply_autostart_marker(app, &data_dir);
+
+    let conn = db::open(&data_dir.join(migrate::DB_FILE))?;
     let files = aws_files::AwsFiles::new(aws_files::AwsEnv::from_process());
     files.ensure_aws_dir();
-    let svc = accounts::AccountService::new(
+    let svc = Arc::new(accounts::AccountService::new(
         conn,
         files,
         aws_cli::AwsCli::system(),
         secrets::SecretStore::new(Box::new(secrets::KeyringKeySource)),
         data_dir.join("logos"),
-    );
+    ));
+    // A background check read the session length from IAM: refresh the window and the tray.
+    let handle = app.clone();
+    svc.attach(move || commands::notify_state_changed(&handle));
     app.manage(AppState {
-        svc: Arc::new(svc),
+        svc,
         picked: security::PickedImages::default(),
-        data_dir: data_dir.clone(),
+        data_dir,
+        pending_update: Mutex::new(None),
     });
 
     let start_hidden = std::env::args().any(|a| a == "--hidden");
@@ -220,7 +254,6 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    offer_open_at_login(app, data_dir);
     check_for_updates(app);
     Ok(())
 }
@@ -284,6 +317,7 @@ pub fn run() {
             commands::app_get_app_version,
             commands::app_get_app_icon_data_url,
             commands::app_open_external,
+            commands::app_install_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building the app");

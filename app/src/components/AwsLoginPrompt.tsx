@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { api } from "../services/api";
 
-export interface AwsLoginPromptProps {
+interface AwsLoginPromptProps {
   accountLabel: string;
   /** Remote (cross-device) mode: show the URL and ask for the authorization code. */
   remote: boolean;

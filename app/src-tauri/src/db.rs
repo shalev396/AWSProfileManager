@@ -17,9 +17,11 @@ pub const SCHEMA_VERSION: i64 = 3;
 
 pub const SETTING_ACTIVE_ACCOUNT: &str = "activeAccountId";
 /// The security notice is shown on every launch until the user ticks "Don't show this again".
-pub const SETTING_SECURITY_NOTICE_DONT_SHOW: &str = "security_notice_dont_show";
-/// Old one-time "seen" flag (replaced by SETTING_SECURITY_NOTICE_DONT_SHOW); deleted on start.
-const LEGACY_SETTING_SECURITY_NOTICE_V2_ACK: &str = "security_notice_v2_ack";
+/// A new key for 2.x, so the notice shows again after the move from Electron even for users who
+/// dismissed it there.
+pub const SETTING_SECURITY_NOTICE_DONT_SHOW: &str = "security_notice_dont_show_v3";
+/// Earlier notice flags (1.x one-time "seen" flag and "Don't show this again"); deleted on start.
+const LEGACY_NOTICE_SETTINGS: [&str; 2] = ["security_notice_v2_ack", "security_notice_dont_show"];
 /// "Sign out of all profiles when the app quits" (off by default).
 pub const SETTING_SIGN_OUT_ON_QUIT: &str = "sign_out_on_quit";
 
@@ -159,9 +161,9 @@ fn configure(conn: &mut Connection) -> Res<()> {
     )
     .map_err(sql_err)?;
     run_migrations(conn).map_err(sql_err)?;
-    // Earlier builds hid the notice after it was closed once; that must not count as
-    // "Don't show this again".
-    delete_setting(conn, LEGACY_SETTING_SECURITY_NOTICE_V2_ACK)?;
+    for key in LEGACY_NOTICE_SETTINGS {
+        delete_setting(conn, key)?;
+    }
     Ok(())
 }
 

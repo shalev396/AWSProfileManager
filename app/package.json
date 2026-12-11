@@ -1,7 +1,7 @@
 {
   "name": "aws-profile-manager",
   "private": true,
-  "version": "1.0.18",
+  "version": "2.0.0",
   "description": "Desktop app to manage and switch AWS CLI profiles",
   "author": "Shalev Ben Moshe",
   "license": "MIT",

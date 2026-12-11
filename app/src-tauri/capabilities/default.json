@@ -39,6 +39,7 @@
     "allow-app-set-launch-at-login",
     "allow-app-get-app-version",
     "allow-app-get-app-icon-data-url",
-    "allow-app-open-external"
+    "allow-app-open-external",
+    "allow-app-install-update"
   ]
 }

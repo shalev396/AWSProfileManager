@@ -10,7 +10,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { AwsLoginUrlEvent, SsoDeviceAuthorizationEvent } from "../types";
 
-export type Result<T = object> = { success: boolean; error?: string } & Partial<T>;
+type Result<T = object> = { success: boolean; error?: string } & Partial<T>;
 
 export type AwsCliStatusPayload =
   | { installed: false; minVersion: string }
@@ -32,13 +32,13 @@ export interface LegacyKeyAccountPayload {
   isActive: boolean;
 }
 
-export interface CallerIdentityPayload {
+interface CallerIdentityPayload {
   account: string;
   arn: string;
   userId?: string;
 }
 
-export interface LoginAccountInput {
+interface LoginAccountInput {
   profileName: string;
   displayName?: string;
   region: string;
@@ -46,7 +46,7 @@ export interface LoginAccountInput {
   logoPath?: string;
 }
 
-export interface SsoAccountInput {
+interface SsoAccountInput {
   profileName: string;
   displayName?: string;
   ssoStartUrl: string;
@@ -176,12 +176,20 @@ export const api = {
       subscribe("app:stateChanged", () => {
         callback();
       }),
+    /** `promptPending`: the first-run "start at login?" question has not been answered yet. */
     getLaunchAtLogin: () =>
-      invoke<{ openAtLogin: boolean; osControlsApply: boolean }>("app_get_launch_at_login"),
+      invoke<{ openAtLogin: boolean; osControlsApply: boolean; promptPending: boolean }>(
+        "app_get_launch_at_login",
+      ),
+    /** Also answers the first-run question. */
     setLaunchAtLogin: (enabled: boolean) =>
       invoke<{ success: true }>("app_set_launch_at_login", { enabled }),
     getAppVersion: () => invoke<{ version: string }>("app_get_app_version"),
     getAppIconDataUrl: () => invoke<string | null>("app_get_app_icon_data_url"),
+    /** A signed update was found; `installUpdate` downloads it, installs it and restarts. */
+    onUpdateAvailable: (callback: (payload: { version: string }) => void) =>
+      subscribe("app:updateAvailable", callback),
+    installUpdate: () => invoke<Result>("app_install_update"),
     /** Opens an allowlisted https URL (AWS docs/console, project site) in the OS browser. */
     openExternal: (url: string) => invoke<{ success: boolean }>("app_open_external", { url }),
   },

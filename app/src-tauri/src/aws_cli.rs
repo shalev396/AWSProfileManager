@@ -203,6 +203,47 @@ pub fn build_verify_args(profile: &str) -> Res<Vec<String>> {
     ]))
 }
 
+/// IAM role names: `[\w+=,.@-]{1,64}`.
+pub fn is_valid_role_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_+=,.@-".contains(c))
+}
+
+/// `iam get-login-profile` without `--user-name` reads the caller's own login profile.
+pub fn build_get_login_profile_args(profile: &str) -> Res<Vec<String>> {
+    assert_profile_name(profile)?;
+    Ok(strings(&[
+        "iam",
+        "get-login-profile",
+        "--profile",
+        profile,
+        "--output",
+        "json",
+        "--no-cli-pager",
+    ]))
+}
+
+pub fn build_get_role_args(profile: &str, role_name: &str) -> Res<Vec<String>> {
+    assert_profile_name(profile)?;
+    if !is_valid_role_name(role_name) {
+        return Err("Invalid IAM role name.".into());
+    }
+    // `--role-name=<name>` so a name starting with "-" can never be read as an option.
+    let role_arg = format!("--role-name={role_name}");
+    Ok(strings(&[
+        "iam",
+        "get-role",
+        &role_arg,
+        "--profile",
+        profile,
+        "--output",
+        "json",
+        "--no-cli-pager",
+    ]))
+}
+
 /// Environment for CLI children: drop variables that would override the profile we pass (static
 /// keys in the environment take precedence for some tools) and disable pagers/prompts.
 pub fn build_child_env(base: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
@@ -236,6 +277,11 @@ pub fn default_aws_candidates() -> Vec<String> {
             }
         }
         out.push("C:\\Program Files\\Amazon\\AWSCLIV2\\aws.exe".into());
+        // Per-user MSI install ("Install just for me"); also covers an app started before the
+        // installer ran that still has the old PATH.
+        if let Ok(base) = std::env::var("LOCALAPPDATA") {
+            out.push(format!("{base}\\Programs\\Amazon\\AWSCLIV2\\aws.exe"));
+        }
     } else if cfg!(target_os = "macos") {
         out.push("/usr/local/bin/aws".into());
         out.push("/opt/homebrew/bin/aws".into());
@@ -771,6 +817,35 @@ impl AwsCli {
                 .and_then(|v| v.as_str())
                 .map(str::to_string),
         })
+    }
+
+    /// Runs a read-only AWS CLI command and returns its parsed JSON output.
+    async fn read_json(&self, args: Vec<String>, what: &str) -> Res<serde_json::Value> {
+        let exe = self.require_supported().await?;
+        let r = finish(self.runner.run(&exe, &args, self.opts(SHORT_TIMEOUT))).await;
+        if r.code != Some(0) {
+            return Err(describe_failure(&r, what));
+        }
+        serde_json::from_str(&r.stdout).map_err(|_| format!("Unexpected output from {what}"))
+    }
+}
+
+impl crate::session_duration::SessionDurationLookup for AwsCli {
+    async fn caller_arn(&self, profile: &str) -> Res<String> {
+        Ok(self.get_caller_identity(profile).await?.arn)
+    }
+
+    async fn own_login_profile(&self, profile: &str) -> Res<serde_json::Value> {
+        self.read_json(
+            build_get_login_profile_args(profile)?,
+            "aws iam get-login-profile",
+        )
+        .await
+    }
+
+    async fn role(&self, profile: &str, role_name: &str) -> Res<serde_json::Value> {
+        self.read_json(build_get_role_args(profile, role_name)?, "aws iam get-role")
+            .await
     }
 }
 
@@ -1315,5 +1390,26 @@ mod tests {
         let r = finish(running).await;
         assert!(r.killed);
         assert_eq!(r.stdout, "hello\n");
+    }
+}
+
+#[cfg(test)]
+mod iam_arg_tests {
+    use super::*;
+
+    #[test]
+    fn builds_iam_lookup_args() {
+        assert_eq!(
+            build_get_login_profile_args("dev").unwrap().join(" "),
+            "iam get-login-profile --profile dev --output json --no-cli-pager"
+        );
+        assert_eq!(
+            build_get_role_args("dev", "Admin+Ops@x").unwrap().join(" "),
+            "iam get-role --role-name=Admin+Ops@x --profile dev --output json --no-cli-pager"
+        );
+        assert!(build_get_role_args("dev", "--debug x").is_err());
+        assert!(build_get_role_args("dev", &"a".repeat(65)).is_err());
+        assert!(build_get_role_args("dev", "").is_err());
+        assert!(build_get_login_profile_args("-x").is_err());
     }
 }

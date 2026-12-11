@@ -13,6 +13,7 @@ function sessionLengthText(seconds: number | undefined): string {
   return formatSessionLength(seconds ?? 12 * 60 * 60);
 }
 import { api } from "../services/api";
+import { confirmAction } from "../services/confirm";
 
 const LogoImage: React.FC<{
   logoPath: string;
@@ -103,13 +104,11 @@ const AccountList: React.FC<AccountListProps> = ({
               style={styles.buttonDangerOutline}
               title="aws logout --all and delete every IAM Identity Center token"
               onClick={() => {
-                if (
-                  window.confirm(
-                    "Sign out of every profile?\n\nThis runs aws logout --all and deletes all IAM Identity Center tokens. Tools already holding a credential can use it until it expires (15 minutes for AWS sign-in).",
-                  )
-                ) {
-                  onSignOutAll();
-                }
+                void confirmAction("Sign out of every profile?\n\nThis runs aws logout --all and deletes all IAM Identity Center tokens. Tools already holding a credential can use it until it expires (15 minutes for AWS sign-in).").then((ok) => {
+  if (ok) {
+    onSignOutAll();
+  }
+});
               }}
             >
               Sign out of everything
@@ -300,15 +299,13 @@ const AccountList: React.FC<AccountListProps> = ({
                       style={styles.btnDanger}
                       title="Delete account and remove its key from this computer"
                       onClick={() => {
-                        if (
-                          window.confirm(
-                            `Delete profile "${account.profileName}"?
+                        void confirmAction(`Delete profile "${account.profileName}"?
 
-Its access key is removed from this computer (app database, ~/.aws files and backups). Deactivate the key in the IAM console as well.`,
-                          )
-                        ) {
-                          onDelete(account.id);
-                        }
+Its access key is removed from this computer (app database, ~/.aws files and backups). Deactivate the key in the IAM console as well.`).then((ok) => {
+  if (ok) {
+    onDelete(account.id);
+  }
+});
                       }}
                     >
                       Delete
@@ -383,15 +380,13 @@ Its access key is removed from this computer (app database, ~/.aws files and bac
                       style={styles.btnDanger}
                       title="Remove this profile from the app (also signs it out)"
                       onClick={() => {
-                        if (
-                          window.confirm(
-                            `Delete profile "${account.profileName}"?
+                        void confirmAction(`Delete profile "${account.profileName}"?
 
-It is signed out and removed from the app and from your AWS config file.`,
-                          )
-                        ) {
-                          onDelete(account.id);
-                        }
+It is signed out and removed from the app and from your AWS config file.`).then((ok) => {
+  if (ok) {
+    onDelete(account.id);
+  }
+});
                       }}
                     >
                       Delete

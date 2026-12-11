@@ -35,6 +35,7 @@ const COMMANDS: &[&str] = &[
     "app_get_app_version",
     "app_get_app_icon_data_url",
     "app_open_external",
+    "app_install_update",
 ];
 
 fn main() {

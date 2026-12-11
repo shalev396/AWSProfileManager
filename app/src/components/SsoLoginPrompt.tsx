@@ -1,6 +1,6 @@
 import React from "react";
 
-export interface SsoLoginPromptProps {
+interface SsoLoginPromptProps {
   accountLabel: string;
   userCode: string;
   verificationUri?: string;

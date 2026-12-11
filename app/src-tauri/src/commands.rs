@@ -25,6 +25,8 @@ pub struct AppState {
     pub svc: Arc<AccountService>,
     pub picked: PickedImages,
     pub data_dir: PathBuf,
+    /// Found by the updater; installed only when the user asks (`app_install_update`).
+    pub pending_update: std::sync::Mutex<Option<tauri_plugin_updater::Update>>,
 }
 
 fn ok() -> Value {
@@ -553,8 +555,12 @@ fn os_controls_launch_at_login() -> bool {
     !cfg!(debug_assertions)
 }
 
+/// Any explicit choice also answers the first-run "start at login?" question.
 pub fn set_launch_at_login(app: &AppHandle, data_dir: &std::path::Path, enabled: bool) {
-    prefs::update(data_dir, |p| p.open_at_login = enabled);
+    prefs::update(data_dir, |p| {
+        p.open_at_login = enabled;
+        p.open_at_login_prompt_completed = true;
+    });
     if os_controls_launch_at_login() {
         let autolaunch = app.autolaunch();
         let r = if enabled {
@@ -575,13 +581,26 @@ pub fn app_get_launch_at_login(app: AppHandle, state: State<'_, AppState>) -> Va
     } else {
         prefs::load(&state.data_dir).open_at_login
     };
-    json!({ "openAtLogin": open_at_login, "osControlsApply": os_controls_launch_at_login() })
+    let prompt_pending = !prefs::load(&state.data_dir).open_at_login_prompt_completed;
+    json!({
+        "openAtLogin": open_at_login,
+        "osControlsApply": os_controls_launch_at_login(),
+        "promptPending": prompt_pending,
+    })
 }
 
 #[tauri::command]
 pub fn app_set_launch_at_login(app: AppHandle, state: State<'_, AppState>, enabled: bool) -> Value {
     set_launch_at_login(&app, &state.data_dir, enabled);
     ok()
+}
+
+/// Downloads, installs and restarts into the update announced by `app:updateAvailable`.
+#[tauri::command]
+pub async fn app_install_update(app: AppHandle) -> Result<Value, ()> {
+    Ok(crate::install_pending_update(&app)
+        .await
+        .map_or_else(fail, |()| ok()))
 }
 
 #[tauri::command]

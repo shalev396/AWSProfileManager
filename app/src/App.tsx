@@ -15,6 +15,8 @@ import type {
 } from "./types";
 import { accountClient } from "./services/accountClient";
 import { api } from "./services/api";
+import { ConfirmHost } from "./components/ConfirmDialog";
+import { confirmAction } from "./services/confirm";
 
 function parseAccounts(raw: unknown): Account[] {
   if (!Array.isArray(raw)) {return [];}
@@ -70,6 +72,10 @@ const App: React.FC = () => {
   const loginAttempt = useRef(0);
   const [launchAtLogin, setLaunchAtLogin] = useState(false);
   const [launchAtLoginOsApplies, setLaunchAtLoginOsApplies] = useState(true);
+  /** First run of an installed build: ask in the window (no native message box). */
+  const [launchPromptPending, setLaunchPromptPending] = useState(false);
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null);
+  const [updating, setUpdating] = useState(false);
   const [mainTab, setMainTab] = useState<MainTab>("profiles");
   const [signOutOnQuit, setSignOutOnQuit] = useState(false);
   const [noticeDontShow, setNoticeDontShow] = useState(false);
@@ -125,6 +131,7 @@ const App: React.FC = () => {
       setEncryptionDebug(enc.debug);
       setLaunchAtLogin(launch.openAtLogin);
       setLaunchAtLoginOsApplies(launch.osControlsApply);
+      setLaunchPromptPending(launch.promptPending);
       setAppVersion(ver.version);
       setAppIconDataUrl(icon);
     } catch (error) {
@@ -146,6 +153,24 @@ const App: React.FC = () => {
       unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    const unsubscribe = api.app.onUpdateAvailable(({ version }) => {
+      setUpdateVersion(version);
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, []);
+
+  const handleInstallUpdate = async () => {
+    setUpdating(true);
+    const res = await api.app.installUpdate();
+    if (!res.success) {
+      setUpdating(false);
+      setSsoBanner({ kind: "err", text: res.error ?? "The update could not be installed." });
+    }
+  };
 
   useEffect(() => {
     const unsubscribe = accountClient.onSsoDeviceAuthorization(
@@ -483,6 +508,60 @@ const App: React.FC = () => {
           <MainNav value={mainTab} onChange={setMainTab} />
 
           <main style={styles.main}>
+            {launchPromptPending && (
+              <div style={styles.switchBannerSso}>
+                <div style={styles.switchBannerBody}>
+                  <span>
+                    Start AWS Profile Manager when you sign in to this computer? It stays in the
+                    system tray until you open it. You can change this anytime in Settings.
+                  </span>
+                  <button
+                    type="button"
+                    style={styles.switchBannerCta}
+                    onClick={() => {
+                      setLaunchPromptPending(false);
+                      void handleLaunchAtLoginChange(true);
+                    }}
+                  >
+                    Yes
+                  </button>
+                  <button
+                    type="button"
+                    style={styles.switchBannerCta}
+                    onClick={() => {
+                      setLaunchPromptPending(false);
+                      void handleLaunchAtLoginChange(false);
+                    }}
+                  >
+                    No
+                  </button>
+                </div>
+              </div>
+            )}
+            {updateVersion && (
+              <div style={styles.switchBannerOk}>
+                <div style={styles.switchBannerBody}>
+                  <span>Version {updateVersion} is available.</span>
+                  <button
+                    type="button"
+                    style={styles.switchBannerCta}
+                    disabled={updating}
+                    onClick={() => void handleInstallUpdate()}
+                  >
+                    {updating ? "Updating…" : "Restart and update"}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  style={styles.ssoBannerDismiss}
+                  onClick={() => { setUpdateVersion(null); }}
+                  aria-label="Later"
+                  title="Later"
+                >
+                  ×
+                </button>
+              </div>
+            )}
             {!encryptionOk && (
               <div style={styles.encWarning}>
                 <strong>Secure storage unavailable.</strong> IAM Identity Center tokens
@@ -587,9 +666,11 @@ const App: React.FC = () => {
                 signOutOnQuit={signOutOnQuit}
                 onSignOutOnQuitChange={(enabled) => void handleSignOutOnQuitChange(enabled)}
                 onSignOutAll={() => {
-                  if (window.confirm("Sign out of every profile?")) {
-                    void handleSignOutAll();
-                  }
+                  void confirmAction("Sign out of every profile?").then((ok) => {
+  if (ok) {
+    void handleSignOutAll();
+  }
+});
                 }}
               />
             ) : null}
@@ -640,6 +721,8 @@ const App: React.FC = () => {
           onCancel={handleCancelAwsLogin}
         />
       )}
+
+      <ConfirmHost />
 
       {securityNoticeOpen && (
         <SecurityNoticeDialog

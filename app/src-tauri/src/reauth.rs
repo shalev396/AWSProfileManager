@@ -51,6 +51,17 @@ pub fn reauth_state(expires_at: Option<&str>, now_ms: i64, estimated: bool) -> R
     }
 }
 
+/// Length of a sign-in session: "12 hours", "1 hour", "30 days", "36 hours", "1.5 hours".
+pub fn format_session_length(seconds: i64) -> String {
+    let hours = seconds as f64 / 3600.0;
+    if hours >= 48.0 && (hours / 24.0).fract() == 0.0 {
+        let d = hours / 24.0;
+        return format!("{d} day{}", if d == 1.0 { "" } else { "s" });
+    }
+    let h = (hours * 10.0).round() / 10.0;
+    format!("{h} hour{}", if h == 1.0 { "" } else { "s" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,6 +78,16 @@ mod tests {
         assert_eq!(format_duration_short(29 * 60_000), "29m");
         assert_eq!(format_duration_short(30_000), "under 1m");
         assert_eq!(format_duration_short(50 * 3_600_000), "2d 2h");
+    }
+
+    #[test]
+    fn formats_session_lengths() {
+        assert_eq!(format_session_length(12 * 3600), "12 hours");
+        assert_eq!(format_session_length(3600), "1 hour");
+        assert_eq!(format_session_length(5400), "1.5 hours");
+        assert_eq!(format_session_length(36 * 3600), "36 hours");
+        assert_eq!(format_session_length(48 * 3600), "2 days");
+        assert_eq!(format_session_length(90 * 86400), "90 days");
     }
 
     #[test]
