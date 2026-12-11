@@ -1,7 +1,7 @@
 name: Build Tauri App
 
-# Test builds of the Tauri port. Does not touch releases or main; the Electron release flow
-# (build-electron.yml) stays as it is until this replaces it.
+# Builds, lints and tests the app on Windows, Linux and macOS. Never publishes a release; the
+# disabled release path is described at the end of this file.
 on:
   workflow_dispatch:
   push:
@@ -103,7 +103,7 @@ jobs:
         working-directory: app
         run: npm ci
 
-      # Same approach as build-electron.yml: import the Developer ID certificate into our own
+      # Same approach as the 1.x release workflow: import the Developer ID certificate into our own
       # keychain (macOS 26+ rejects the temporary-keychain flow). Skipped when the secret is absent.
       # See docs/macos-signing-and-notarization.md.
       - name: Import Apple signing certificate
@@ -154,6 +154,27 @@ jobs:
           spctl -a -vvv -t exec "$APP"
           xcrun stapler validate "$APP"
 
+      # The files a 1.x (Electron) install downloads to update itself into 2.x: the 2.x bundles
+      # under the 1.x asset names plus electron-updater manifests. Uploaded as a build artifact
+      # here so they can be inspected; this workflow never publishes a release.
+      - name: Stage 1.x update bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/bridge"; mkdir -p "$OUT"
+          B=app/src-tauri/target/release/bundle
+          M=app/src-tauri/target/universal-apple-darwin/release/bundle
+          case "$RUNNER_OS" in
+            Windows) cp "$(ls $B/nsis/*.exe | head -n1)" "$OUT/AWS-Profile-Manager-Setup.exe" ;;
+            Linux) cp "$(ls $B/appimage/*.AppImage | head -n1)" "$OUT/AWS-Profile-Manager.AppImage" ;;
+            macOS)
+              # Squirrel.Mac installs a zip of the .app (ditto keeps signatures and symlinks).
+              ditto -c -k --sequesterRsrc --keepParent "$(ls -d $M/macos/*.app | head -n1)" "$OUT/AWS-Profile-Manager.zip"
+              cp "$(ls $M/dmg/*.dmg | head -n1)" "$OUT/AWS-Profile-Manager.dmg" ;;
+          esac
+          node .github/scripts/electron-updater-manifests.mjs "$(node -p "require('./app/package.json').version")" "$OUT"
+          echo "BRIDGE_DIR=$OUT" >> "$GITHUB_ENV"
+
       - name: Upload bundles
         uses: actions/upload-artifact@v4
         with:
@@ -163,5 +184,30 @@ jobs:
             app/src-tauri/target/release/bundle/appimage/*.AppImage
             app/src-tauri/target/release/bundle/deb/*.deb
             app/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            ${{ env.BRIDGE_DIR }}/latest*.yml
+            ${{ env.BRIDGE_DIR }}/AWS-Profile-Manager.zip
           if-no-files-found: error
           retention-days: 14
+
+# ---------------------------------------------------------------------------------------------
+# Release path (DISABLED). To ship 2.x to existing users, move it into its own workflow that runs
+# on `push: tags: ["v2.*"]` from main (1.x used build-electron.yml, removed with the Electron
+# code; see git history for its draft-release / undraft / cleanup jobs), and then:
+#   1. Set the version from the tag (app/package.json; tauri.conf.json reads it). It must stay
+#      above the last 1.x release (1.0.23), or 1.x installs will not update.
+#   2. Build with tauri-action and `tagName: ${{ github.ref_name }}`, `releaseDraft: true`, with
+#      `bundle.createUpdaterArtifacts: true` and the TAURI_SIGNING_PRIVATE_KEY secret, so the
+#      release gets Tauri's latest.json (2.x -> 2.x updates).
+#   3. In each OS job run the "Stage 1.x update bridge" step above, then upload its files to the
+#      same release (1.x -> 2.x updates, read by electron-updater):
+#        gh release upload "$TAG" "$BRIDGE_DIR"/* --clobber
+#      latest.yml / latest-linux.yml / latest-mac.yml must sit next to latest.json, and the asset
+#      names must be exactly AWS-Profile-Manager-Setup.exe, AWS-Profile-Manager.AppImage and
+#      AWS-Profile-Manager.zip (what 1.x looks for).
+#   4. Undraft the release once all jobs succeeded; delete the draft and tag if a job failed.
+# macOS: Squirrel.Mac only accepts the zip when the new .app is signed by the same Developer ID
+# team as the installed 1.x app; unsigned builds must be downloaded by hand.
+#
+#  release:
+#    if: startsWith(github.ref, 'refs/tags/v2.')
+#    ...
